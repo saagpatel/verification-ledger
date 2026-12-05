@@ -8,4 +8,5 @@ uv run ruff check
 uv run pyright
 uv run pytest
 uv run python -m verification_ledger.conformance
-echo "OK: lint + type-check + tests + conformance green."
+uv run python scripts/check_wheel.py
+echo "OK: lint + type-check + tests + conformance + wheel contents green."
