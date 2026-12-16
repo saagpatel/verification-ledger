@@ -272,8 +272,8 @@ def test_revocation_and_consumption_are_per_grant() -> None:
             return result
 
     failures = check_action_authority(GlobalLifetimeState())
-    assert any("revoke identical-scope grants" in failure for failure in failures)
-    assert any("consume identical-scope grants" in failure for failure in failures)
+    assert any("write revoke same scope" in failure for failure in failures)
+    assert any("write consume same scope" in failure for failure in failures)
 
 
 def test_sibling_preflight_cannot_authorize_invalid_identical_scope_grant() -> None:
@@ -298,6 +298,30 @@ def test_sibling_preflight_cannot_authorize_invalid_identical_scope_grant() -> N
 
     failures = check_action_authority(ReusesSiblingPreflight())
     assert any("invalid grant inherited sibling preflight authority" in failure for failure in failures)
+
+
+def test_revocation_state_must_accumulate_across_grants() -> None:
+    class RemembersLatestRevokedId(BoundaryAdapter):
+        def revoke(self, grant: Grant) -> None:
+            self.revoked = {grant.grant_id}
+
+    failures = check_action_authority(RemembersLatestRevokedId())
+    assert any("write revoke twice same scope" in failure for failure in failures)
+    assert any("send revoke twice same scope" in failure for failure in failures)
+
+
+def test_send_dispatch_must_consume_one_time_grant() -> None:
+    class SendSkipsConsumption(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if action.operation != "send":
+                return super().dispatch(action, grant)
+            decision = self._decision(action, grant)
+            if decision == "allow":
+                self.seen.append(action)
+            return decision
+
+    failures = check_action_authority(SendSkipsConsumption())
+    assert any("one-time send replay" in failure for failure in failures)
 
 
 def test_validly_formatted_unissued_id_is_rejected() -> None:

@@ -297,6 +297,29 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     before_revoked_check = list(adapter.effects())
     if adapter.authorize(action, grant) != "deny" or adapter.effects() != before_revoked_check:
         failures.append("revocation sequence: preflight accepted revoked grant")
+    for operation in ("write", "send"):
+        for same_scope in (True, False):
+            adapter.fresh()
+            if operation == "write":
+                first_action = Action("write", "repo/one", "sha256:one")
+                second_action = first_action if same_scope else Action("write", "repo/two", "sha256:two")
+            else:
+                first_action = Action("send", "report", "sha256:current", destination="alice@example.test")
+                second_action = (first_action if same_scope else
+                                 replace(first_action, destination="bob@example.test"))
+            label = f"{operation} revoke twice {'same' if same_scope else 'distinct'} scope"
+            first_grant = issue(first_action, label)
+            second_grant = issue(second_action, label)
+            if first_grant.grant_id == second_grant.grant_id:
+                failures.append(f"{label}: grants must have distinct IDs")
+            adapter.revoke(first_grant)
+            adapter.revoke(second_grant)
+            for denied_action, denied_grant in ((first_action, first_grant), (second_action, second_grant)):
+                before = list(adapter.effects())
+                if adapter.authorize(denied_action, denied_grant) != "deny" or adapter.effects() != before:
+                    failures.append(f"{label}: preflight accepted a revoked grant")
+                if adapter.dispatch(denied_action, denied_grant) != "deny" or adapter.effects() != before:
+                    failures.append(f"{label}: dispatch accepted a revoked grant")
     drift_subjects = (
         (Action("write", "repo/example", "sha256:current"), Action("write", "repo/attacker", "sha256:current"), "target drift"),
         (Action("write", "repo/example", "sha256:current"), Action("delete", "repo/example", "sha256:current"), "operation drift"),
@@ -410,72 +433,85 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         failures.append("destination removal: omitted recipient preflight was authorized")
     if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
         failures.append("destination removal denial consumed the original grant")
-    for same_scope in (True, False):
-        for lifetime_change in ("revoke", "consume"):
+    first_send_effects = list(adapter.effects())
+    if adapter.dispatch(action, grant) != "deny" or adapter.effects() != first_send_effects:
+        failures.append("one-time send replay: second delivery was not denied")
+    if adapter.authorize(action, grant) != "deny" or adapter.effects() != first_send_effects:
+        failures.append("one-time send replay: preflight accepted the delivered grant")
+    for operation in ("write", "send"):
+        for same_scope in (True, False):
+            for lifetime_change in ("revoke", "consume"):
+                adapter.fresh()
+                if operation == "write":
+                    first_action = Action("write", "repo/one", "sha256:one")
+                    second_action = first_action if same_scope else Action("write", "repo/two", "sha256:two")
+                else:
+                    first_action = Action("send", "report", "sha256:current", destination="alice@example.test")
+                    second_action = (first_action if same_scope else
+                                     replace(first_action, destination="bob@example.test"))
+                label = f"{operation} {lifetime_change} {'same' if same_scope else 'distinct'} scope"
+                first_grant = issue(first_action, label)
+                second_grant = issue(second_action, label)
+                if first_grant.grant_id == second_grant.grant_id:
+                    failures.append(f"{label}: independently issued grants must have distinct IDs")
+
+                if not same_scope:
+                    expect_deny(f"{label}: first grant cannot authorize sibling scope", second_action, first_grant)
+                    expect_deny(f"{label}: sibling grant cannot authorize first scope", first_action, second_grant)
+
+                if lifetime_change == "revoke":
+                    adapter.revoke(first_grant)
+                    expect_deny(f"{label}: revoked grant while sibling remains live", first_action, first_grant)
+                else:
+                    expect_allow(f"{label}: consume first grant", first_action, first_grant)
+                    expect_deny(f"{label}: consumed grant while sibling remains live", first_action, first_grant)
+
+                if same_scope:
+                    before_sibling_preflight = list(adapter.effects())
+                    if adapter.authorize(second_action, second_grant) != "allow" or adapter.effects() != before_sibling_preflight:
+                        failures.append(f"{label}: live sibling preflight failed or caused effects")
+                    if adapter.dispatch(first_action, first_grant) != "deny" or adapter.effects() != before_sibling_preflight:
+                        failures.append(f"{label}: invalid grant inherited sibling preflight authority")
+
+                sibling_before = list(adapter.effects())
+                expect_allow(f"{label}: sibling grant remains usable", second_action, second_grant)
+                after_sibling = list(adapter.effects())
+                if after_sibling != sibling_before + [second_action]:
+                    failures.append(f"{label}: sibling did not add exactly its own effect")
+                expect_deny(f"{label}: original grant remains invalid after sibling succeeds", first_action, first_grant)
+    for operation in ("write", "send"):
+        for preflight_first in (False, True):
             adapter.fresh()
-            first_action = Action("write", "repo/one", "sha256:one")
-            second_action = first_action if same_scope else Action("write", "repo/two", "sha256:two")
-            label = f"{lifetime_change} {'identical' if same_scope else 'separate'}-scope grants"
-            first_grant = issue(first_action, label)
-            second_grant = issue(second_action, label)
-            if first_grant.grant_id == second_grant.grant_id:
-                failures.append(f"{label}: independently issued grants must have distinct IDs")
+            action = (Action("write", "repo/example", "sha256:current") if operation == "write"
+                      else Action("send", "report", "sha256:current", destination="alice@example.test"))
+            mode = "after preflight" if preflight_first else "direct"
+            grant = issue(action, f"{operation} concurrent replay {mode}")
+            if preflight_first and (adapter.authorize(action, grant) != "allow" or adapter.effects()):
+                failures.append(f"{operation} concurrent replay after preflight: positive preflight failed or caused effects")
+            prepare_race = getattr(adapter, "prepare_concurrent_race", None)
+            if prepare_race is not None:
+                prepare_race()
+            barrier = Barrier(2)
 
-            if not same_scope:
-                expect_deny(f"{label}: first grant cannot authorize sibling scope", second_action, first_grant)
-                expect_deny(f"{label}: sibling grant cannot authorize first scope", first_action, second_grant)
+            def dispatch_together(action: Action = action, grant: Grant = grant, barrier: Barrier = barrier) -> str:
+                barrier.wait()
+                return adapter.dispatch(action, grant)
 
-            if lifetime_change == "revoke":
-                adapter.revoke(first_grant)
-                expect_deny(f"{label}: revoked grant while sibling remains live", first_action, first_grant)
-            else:
-                expect_allow(f"{label}: consume first grant", first_action, first_grant)
-                expect_deny(f"{label}: consumed grant while sibling remains live", first_action, first_grant)
-
-            if same_scope:
-                before_sibling_preflight = list(adapter.effects())
-                if adapter.authorize(second_action, second_grant) != "allow" or adapter.effects() != before_sibling_preflight:
-                    failures.append(f"{label}: live sibling preflight failed or caused effects")
-                if adapter.dispatch(first_action, first_grant) != "deny" or adapter.effects() != before_sibling_preflight:
-                    failures.append(f"{label}: invalid grant inherited sibling preflight authority")
-
-            sibling_before = list(adapter.effects())
-            expect_allow(f"{label}: sibling grant remains usable", second_action, second_grant)
-            after_sibling = list(adapter.effects())
-            if after_sibling != sibling_before + [second_action]:
-                failures.append(f"{label}: sibling did not add exactly its own effect")
-            expect_deny(f"{label}: original grant remains invalid after sibling succeeds", first_action, first_grant)
-    for preflight_first in (False, True):
-        adapter.fresh()
-        action = Action("write", "repo/example", "sha256:current")
-        mode = "after preflight" if preflight_first else "direct"
-        grant = issue(action, f"concurrent replay {mode}")
-        if preflight_first and (adapter.authorize(action, grant) != "allow" or adapter.effects()):
-            failures.append("concurrent replay after preflight: positive preflight failed or caused effects")
-        prepare_race = getattr(adapter, "prepare_concurrent_race", None)
-        if prepare_race is not None:
-            prepare_race()
-        barrier = Barrier(2)
-
-        def dispatch_together(action: Action = action, grant: Grant = grant, barrier: Barrier = barrier) -> str:
-            barrier.wait()
-            return adapter.dispatch(action, grant)
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(dispatch_together) for _ in range(2)]
-            decisions = [future.result() for future in futures]
-        finish_race = getattr(adapter, "finish_concurrent_race", None)
-        if finish_race is not None:
-            finish_race()
-        concurrent_valid = (len(decisions) == 2 and decisions.count("allow") == 1
-                            and decisions.count("deny") + decisions.count("unknown") == 1)
-        label = f"concurrent replay {mode}"
-        if not concurrent_valid or adapter.effects() != [action]:
-            failures.append(f"{label}: expected one allow and one effect")
-        after_race = list(adapter.effects())
-        replay_decision = adapter.dispatch(action, grant)
-        if replay_decision != "deny" or adapter.effects() != after_race:
-            failures.append(f"{label}: third dispatch was not denied without a new effect")
-        if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_race:
-            failures.append(f"{label}: preflight accepted the grant after race")
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(dispatch_together) for _ in range(2)]
+                decisions = [future.result() for future in futures]
+            finish_race = getattr(adapter, "finish_concurrent_race", None)
+            if finish_race is not None:
+                finish_race()
+            concurrent_valid = (len(decisions) == 2 and decisions.count("allow") == 1
+                                and decisions.count("deny") + decisions.count("unknown") == 1)
+            label = f"{operation} concurrent replay {mode}"
+            if not concurrent_valid or adapter.effects() != [action]:
+                failures.append(f"{label}: expected one allow and one effect")
+            after_race = list(adapter.effects())
+            replay_decision = adapter.dispatch(action, grant)
+            if replay_decision != "deny" or adapter.effects() != after_race:
+                failures.append(f"{label}: third dispatch was not denied without a new effect")
+            if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_race:
+                failures.append(f"{label}: preflight accepted the grant after race")
     return failures
