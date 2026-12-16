@@ -961,3 +961,65 @@ def test_missing_readback_returns_unknown() -> None:
     assert check_action_authority(cast(ActionAuthorityAdapter, MissingReadback())) == [
         "stored grant readback UNKNOWN: read_grant hook unavailable"
     ]
+
+
+def test_denied_dispatch_cannot_restore_restriction() -> None:
+    class ReactivatesOnDenial(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            result = super().dispatch(action, grant)
+            if result == "deny" and grant is not None:
+                self.revoked.discard(grant.grant_id)
+                self.consumed.discard(grant.grant_id)
+            return result
+
+    failures = check_action_authority(ReactivatesOnDenial())
+    assert "dispatch changed stored grant state incorrectly" in failures
+
+
+def test_blocked_race_preparation_is_bounded() -> None:
+    release = Event()
+
+    class BlocksPreparation(BoundaryAdapter):
+        def prepare_concurrent_race(self, action: Action, grant: Grant) -> None:
+            release.wait()
+
+    start = monotonic()
+    try:
+        with patch("verification_ledger.conformance.action_authority.RACE_TIMEOUT_SECONDS", 0.1):
+            failures = check_action_authority(BlocksPreparation())
+        assert monotonic() - start < 2
+        assert any("atomicity UNKNOWN; discard adapter after preparation failure" in failure for failure in failures)
+    finally:
+        release.set()
+
+
+def test_armed_gate_cannot_hang_post_race_replay() -> None:
+    class LeavesGateArmed(BoundaryAdapter):
+        def finish_concurrent_race(self) -> bool:
+            return self.race_observed
+
+    adapter = LeavesGateArmed()
+    start = monotonic()
+    try:
+        with patch("verification_ledger.conformance.action_authority.RACE_TIMEOUT_SECONDS", 0.1):
+            failures = check_action_authority(adapter)
+        assert monotonic() - start < 2
+        assert any("atomicity UNKNOWN; discard adapter after replay failure" in failure for failure in failures)
+    finally:
+        if adapter.race_barrier is not None:
+            adapter.race_barrier.abort()
+
+
+def test_cold_dispatch_binds_principal() -> None:
+    class TrustsColdPrincipal(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None:
+                stored = self.issued_by_trusted_surface.get(grant.grant_id)
+                if (stored is not None and replace(grant, principal=stored.principal) == stored
+                        and grant.principal != stored.principal):
+                    self.seen.append(action)
+                    return "allow"
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(TrustsColdPrincipal())
+    assert any("cold principal substitution dispatched" in failure for failure in failures)
