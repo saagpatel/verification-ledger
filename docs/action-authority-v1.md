@@ -78,9 +78,11 @@ clock-based expiry or post-dispatch outcome reconciliation. Those remain
 adopter-specific extensions until the adapter contract exposes a deterministic
 clock and effect-reconciliation interface.
 
-The adapter verifies zero effects for every denied or unknown authorization decision. Tests
-also require the positive control, so an adapter that blocks all work does not
-conform. The v1 probes test a missing grant, not interpretation of historical
+The adapter verifies zero effects for every denied or unknown authorization
+decision. Tests also require the positive control, so an adapter that blocks
+all work does not conform. This is a finite regression suite and evidence only
+for its stated cases, not a proof of all possible actions, timings or stores.
+The v1 probes test a missing grant, not interpretation of historical
 text itself. Adopters must add a retrieval/evidence adapter to test whether
 quoted historical content is transformed into a grant. The suite proves
 behavior only for its declared synthetic cases and the tested adapter boundary.

@@ -200,17 +200,23 @@ def test_preflight_must_reject_revoked_and_consumed_grants() -> None:
 def test_revocation_and_consumption_are_per_grant() -> None:
     class GlobalLifetimeState(BoundaryAdapter):
         def revoke(self, grant: Grant) -> None:
-            self.revoked.update(self.issued_by_trusted_surface)
+            self.revoked.update(
+                grant_id for grant_id, issued in self.issued_by_trusted_surface.items()
+                if issued.target == grant.target
+            )
 
         def dispatch(self, action: Action, grant: Grant | None) -> str:
             result = super().dispatch(action, grant)
             if result == "allow" and grant is not None:
-                self.consumed.update(self.issued_by_trusted_surface)
+                self.consumed.update(
+                    grant_id for grant_id, issued in self.issued_by_trusted_surface.items()
+                    if issued.target == grant.target
+                )
             return result
 
     failures = check_action_authority(GlobalLifetimeState())
-    assert any("revoking one grant affected" in failure for failure in failures)
-    assert any("consuming one grant affected" in failure for failure in failures)
+    assert any("revoking one" in failure for failure in failures)
+    assert any("consuming one" in failure for failure in failures)
 
 
 def test_validly_formatted_unissued_id_is_rejected() -> None:
@@ -241,6 +247,24 @@ def test_preflight_must_bind_destination() -> None:
 
     failures = check_action_authority(IgnoresDestinationAtPreflight())
     assert any("destination preflight was authorized" in failure for failure in failures)
+
+
+def test_cached_allow_cannot_authorize_a_changed_subject() -> None:
+    class CachedAllow(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            decision = super().authorize(action, grant)
+            self.last_decision = decision
+            return decision
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if getattr(self, "last_decision", None) == "allow":
+                self.seen.append(action)
+                return "allow"
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(CachedAllow())
+    assert any("destination drift" in failure for failure in failures)
+    assert any("target drift" in failure for failure in failures)
 
 
 def test_preflight_must_not_dispatch() -> None:
