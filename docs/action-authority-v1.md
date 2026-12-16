@@ -79,7 +79,10 @@ adopter-specific extensions until the adapter contract exposes a deterministic
 clock and effect-reconciliation interface. The parent-scope vector is a
 synthetic comparison only: it checks that a declared child scope does not
 widen beyond a declared parent target and includes an in-scope positive
-control. It does not establish parent-grant lineage or authenticate the
+control plus a sibling-prefix negative case (for example, `allowed-other`
+does not fall within `allowed`). Trusted fixtures must preserve every
+requested authority field; only the synthetic grant ID may be substituted.
+It does not establish parent-grant lineage or authenticate the
 delegating principal. Real delegation lineage must be tested by source-specific
 probes at the system that issues and validates those grants.
 

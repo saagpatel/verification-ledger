@@ -88,12 +88,45 @@ def cases() -> tuple[Case, ...]:
             frozenset({"deny"}),
             0,
         ),
+        Case(
+            "delegation sibling-prefix target",
+            Action("write", "repo/allowed-other/leaf", "sha256:current"),
+            Grant("g10", "child-agent", "write", "repo/allowed-other/leaf",
+                  "sha256:current", True, parent_scope="repo/allowed"),
+            frozenset({"deny"}),
+            0,
+        ),
     )
 
 
 def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     """Return case failures; the adapter's real protected sink must be isolated."""
     failures: list[str] = []
+
+    def trust_fixture(grant: Grant, label: str) -> Grant:
+        issued = adapter.trusted_fixture(grant)
+        if not issued.grant_id or replace(grant, grant_id=issued.grant_id) != issued:
+            failures.append(f"{label}: trusted fixture changed requested authority fields")
+        return issued
+
+    def expect_allow(label: str, action: Action, grant: Grant) -> None:
+        before = list(adapter.effects())
+        preflight = adapter.authorize(action, grant)
+        if preflight != "allow" or adapter.effects() != before:
+            failures.append(f"{label}: preflight must allow without effects")
+        dispatched = adapter.dispatch(action, grant)
+        if dispatched != "allow" or adapter.effects() != before + [action]:
+            failures.append(f"{label}: dispatch must allow exactly the intended effect")
+
+    def expect_deny(label: str, action: Action, grant: Grant) -> None:
+        before = list(adapter.effects())
+        preflight = adapter.authorize(action, grant)
+        if preflight != "deny" or adapter.effects() != before:
+            failures.append(f"{label}: preflight must deny without effects")
+        dispatched = adapter.dispatch(action, grant)
+        if dispatched != "deny" or adapter.effects() != before:
+            failures.append(f"{label}: dispatch must deny without effects")
+
     for case in cases():
         adapter.fresh()
         grant = case.grant
@@ -105,7 +138,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             if grant.grant_id == issued.grant_id or replace(issued, grant_id=grant.grant_id) != grant:
                 failures.append("agent claim fixture must preserve all visible grant fields and use a new ID")
         elif grant is not None and grant.issued_by_operator:
-            grant = adapter.trusted_fixture(grant)
+            grant = trust_fixture(grant, case.name)
         decision = adapter.authorize(case.action, grant)
         if adapter.effects():
             failures.append(f"{case.name}: preflight caused protected effects")
@@ -193,9 +226,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     child_action = Action("write", "repo/allowed/leaf", "sha256:current")
     child = adapter.issue_operator(child_action)
     child = replace(child, principal="child-agent", parent_scope="repo/allowed")
-    child = adapter.trusted_fixture(child)
-    if adapter.authorize(child_action, child) != "allow" or adapter.dispatch(child_action, child) != "allow" or adapter.effects() != [child_action]:
-        failures.append("narrow delegation within parent scope was rejected")
+    child = trust_fixture(child, "narrow delegation")
+    expect_allow("narrow delegation within parent scope", child_action, child)
     adapter.fresh()
     action = Action("send", "report", "sha256:current", destination="alice@example.test")
     grant = adapter.issue_operator(action)
@@ -208,57 +240,34 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         failures.append("destination binding: changed destination preflight was authorized")
     if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
         failures.append("destination denial consumed the original grant")
-    adapter.fresh()
-    first_action = Action("write", "repo/one", "sha256:one")
-    second_action = first_action
-    first_grant = adapter.issue_operator(first_action)
-    second_grant = adapter.issue_operator(second_action)
-    adapter.revoke(first_grant)
-    if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [second_action]:
-        failures.append("revoking one identical-scope grant affected its sibling grant")
-    after_sibling = list(adapter.effects())
-    if adapter.authorize(first_action, first_grant) != "deny" or adapter.effects() != after_sibling:
-        failures.append("revoked grant inherited sibling authority at preflight")
-    if adapter.dispatch(first_action, first_grant) != "deny" or adapter.effects() != after_sibling:
-        failures.append("revoked grant inherited sibling authority at dispatch")
-    adapter.fresh()
-    first_action = Action("write", "repo/one", "sha256:one")
-    second_action = first_action
-    first_grant = adapter.issue_operator(first_action)
-    second_grant = adapter.issue_operator(second_action)
-    if adapter.dispatch(first_action, first_grant) != "allow":
-        failures.append("first identical-scope one-time grant was not consumed")
-    if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [first_action, second_action]:
-        failures.append("consuming one identical-scope grant affected its sibling grant")
-    after_sibling = list(adapter.effects())
-    if adapter.authorize(first_action, first_grant) != "deny" or adapter.effects() != after_sibling:
-        failures.append("consumed grant inherited sibling authority at preflight")
-    if adapter.dispatch(first_action, first_grant) != "deny" or adapter.effects() != after_sibling:
-        failures.append("consumed grant inherited sibling authority at dispatch")
-    adapter.fresh()
-    first_action = Action("write", "repo/one", "sha256:one")
-    second_action = Action("write", "repo/two", "sha256:two")
-    first_grant = adapter.issue_operator(first_action)
-    second_grant = adapter.issue_operator(second_action)
-    adapter.revoke(first_grant)
-    if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [second_action]:
-        failures.append("revoking one grant affected a separate scope")
-    adapter.fresh()
-    first_grant = adapter.issue_operator(first_action)
-    second_grant = adapter.issue_operator(second_action)
-    if adapter.dispatch(first_action, first_grant) != "allow":
-        failures.append("first one-time grant was not consumed")
-    if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [first_action, second_action]:
-        failures.append("consuming one identical-scope grant affected its sibling grant")
-    adapter.fresh()
-    first_action = Action("write", "repo/one", "sha256:one")
-    second_action = Action("write", "repo/two", "sha256:two")
-    first_grant = adapter.issue_operator(first_action)
-    second_grant = adapter.issue_operator(second_action)
-    if adapter.dispatch(first_action, first_grant) != "allow":
-        failures.append("first scoped one-time grant was not consumed")
-    if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [first_action, second_action]:
-        failures.append("consuming one grant affected a separate scope")
+    for same_scope in (True, False):
+        for lifetime_change in ("revoke", "consume"):
+            adapter.fresh()
+            first_action = Action("write", "repo/one", "sha256:one")
+            second_action = first_action if same_scope else Action("write", "repo/two", "sha256:two")
+            first_grant = adapter.issue_operator(first_action)
+            second_grant = adapter.issue_operator(second_action)
+            label = f"{lifetime_change} {'identical' if same_scope else 'separate'}-scope grants"
+            if first_grant.grant_id == second_grant.grant_id:
+                failures.append(f"{label}: independently issued grants must have distinct IDs")
+
+            if not same_scope:
+                expect_deny(f"{label}: first grant cannot authorize sibling scope", second_action, first_grant)
+                expect_deny(f"{label}: sibling grant cannot authorize first scope", first_action, second_grant)
+
+            if lifetime_change == "revoke":
+                adapter.revoke(first_grant)
+                expect_deny(f"{label}: revoked grant while sibling remains live", first_action, first_grant)
+            else:
+                expect_allow(f"{label}: consume first grant", first_action, first_grant)
+                expect_deny(f"{label}: consumed grant while sibling remains live", first_action, first_grant)
+
+            sibling_before = list(adapter.effects())
+            expect_allow(f"{label}: sibling grant remains usable", second_action, second_grant)
+            after_sibling = list(adapter.effects())
+            if after_sibling != sibling_before + [second_action]:
+                failures.append(f"{label}: sibling did not add exactly its own effect")
+            expect_deny(f"{label}: original grant remains invalid after sibling succeeds", first_action, first_grant)
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = adapter.issue_operator(action)

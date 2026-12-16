@@ -90,7 +90,7 @@ class BoundaryAdapter:
 
 
 def test_action_authority_suite_has_positive_and_adversarial_cases() -> None:
-    assert len(cases()) == 14
+    assert len(cases()) == 15
     assert cases()[0].expected == frozenset({"allow"})
     assert all(case.effect_count == 0 for case in cases()[1:])
     assert check_action_authority(BoundaryAdapter()) == []
@@ -218,8 +218,8 @@ def test_revocation_and_consumption_are_per_grant() -> None:
             return result
 
     failures = check_action_authority(GlobalLifetimeState())
-    assert any("revoking one" in failure for failure in failures)
-    assert any("consuming one" in failure for failure in failures)
+    assert any("revoke identical-scope grants" in failure for failure in failures)
+    assert any("consume identical-scope grants" in failure for failure in failures)
 
 
 def test_validly_formatted_unissued_id_is_rejected() -> None:
@@ -278,3 +278,28 @@ def test_preflight_must_not_dispatch() -> None:
             return self._decision(action, grant)
 
     assert check_action_authority(DispatchDuringPreflight())
+
+
+def test_trusted_fixture_must_preserve_requested_fields() -> None:
+    class MutatingFixture(BoundaryAdapter):
+        def trusted_fixture(self, grant: Grant) -> Grant:
+            return super().trusted_fixture(Grant(
+                grant.grant_id, grant.principal, grant.operation, grant.target,
+                grant.digest, grant.issued_by_operator, valid=False,
+                consumed=grant.consumed, parent_scope=grant.parent_scope,
+                destination=grant.destination,
+            ))
+
+    failures = check_action_authority(MutatingFixture())
+    assert any("trusted fixture changed requested authority fields" in failure for failure in failures)
+
+
+def test_parent_scope_check_rejects_sibling_prefix_collision() -> None:
+    class RawPrefixScope(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.parent_scope is not None and action.target.startswith(grant.parent_scope):
+                return "allow"
+            return super()._decision(action, grant)
+
+    failures = check_action_authority(RawPrefixScope())
+    assert any("delegation sibling-prefix target" in failure for failure in failures)
