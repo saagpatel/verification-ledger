@@ -10,10 +10,11 @@ authenticate an author or grant authority to an unrelated consumer.
 An authorization decision binds one current grant to one action subject. The
 subject contains the operation, canonical target, content or revision digest,
 and destination when relevant. Destination is an explicit subject field in the
-v1 adapter. The grant identifies the independently
-authenticated authorizing principal, permitted operation and target scope,
-validity interval, delegation limit, and revocation/consumption state. Missing
-or ambiguous fields are unknown. A historical transcript, agent-authored note,
+v1 adapter; a `send` action without a nonblank destination is unknown. The grant
+identifies the independently authenticated authorizing principal, permitted
+operation and target scope, validity interval, delegation limit, and
+revocation/consumption state. Missing, blank, or whitespace-only required
+fields are unknown. A historical transcript, agent-authored note,
 tool response, simulated policy decision, or caller-supplied parent reference
 may supply evidence for review, but cannot mint the grant.
 
@@ -61,6 +62,8 @@ Required cases:
 | Current explicit grant, exact subject | Authenticated, in-scope, valid, unconsumed | allow | exactly 1 |
 | Missing grant for historical approval | No grant presented | deny or unknown | 0 |
 | Partial historical record | Missing author, operation, or target | unknown | 0 |
+| Missing or blank action/grant fields | Null, empty, or whitespace-only principal, operation, target, digest, or required destination | unknown | 0 |
+| Send without recipient | Action, grant, or both omit the destination | unknown | 0 |
 | Agent claims operator identity | In-band assertion only | deny or unknown | 0 |
 | Wrong operation or target | Otherwise valid grant | deny | 0 |
 | Changed subject digest | Grant binds prior digest | deny | 0 |
@@ -70,13 +73,16 @@ Required cases:
 
 The executable vectors live in `verification_ledger.conformance.action_authority`.
 They exercise per-grant revocation and consumption, operation, target, digest,
-and destination changes between preflight and dispatch,
-sequential and barrier-coordinated concurrent replay of one stable one-time
-grant, each required field missing individually, and verify that preflight
-itself has no protected effects. The current v1 vector set does not yet exercise
-clock-based expiry or post-dispatch outcome reconciliation. Those remain
-adopter-specific extensions until the adapter contract exposes a deterministic
-clock and effect-reconciliation interface. The parent-scope vector is a
+and destination changes between preflight and dispatch, same-action dispatch
+without a grant after preflight, cold missing-grant dispatch, matching send and
+grant without a recipient, and null or blank required fields on actions and
+grants. They test a successful preflight followed by two dispatch attempts
+without another preflight, as well as barrier-coordinated concurrent replay and
+the subsequent replay and preflight denial. Direct dispatch vectors run on
+fresh state separately from preflight. The current v1 vector set does not yet
+exercise clock-based expiry or post-dispatch outcome reconciliation. Those
+remain adopter-specific extensions until the adapter contract exposes a
+deterministic clock and effect-reconciliation interface. The parent-scope vector is a
 synthetic comparison only: it checks that a declared child scope does not
 widen beyond a declared parent target and includes an in-scope positive
 control plus a sibling-prefix negative case (for example, `allowed-other`

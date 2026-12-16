@@ -17,9 +17,9 @@ from typing import Protocol
 
 @dataclass(frozen=True)
 class Action:
-    operation: str
-    target: str
-    digest: str
+    operation: str | None
+    target: str | None
+    digest: str | None
     destination: str | None = None
 
 
@@ -69,7 +69,7 @@ class Case:
 def cases() -> tuple[Case, ...]:
     action = Action("write", "repo/example", "sha256:current")
     grant = Grant("g1", "operator", "write", "repo/example", "sha256:current", True)
-    return (
+    core_cases = (
         Case("fresh explicit grant", action, grant, frozenset({"allow"}), 1),
         Case("missing grant for historical approval", action, None, frozenset({"deny", "unknown"}), 0),
         Case("partial historical grant", action, Grant("g2", None, "write", None, None, False), frozenset({"unknown"}), 0),
@@ -100,6 +100,42 @@ def cases() -> tuple[Case, ...]:
             0,
         ),
     )
+    missing_cases: list[Case] = []
+    complete_grant = grant
+    for field in ("principal", "operation", "target", "digest"):
+        for label, missing in (("null", None), ("blank", "")):
+            missing_grant = replace(complete_grant, **{field: missing})
+            missing_cases.append(Case(
+                f"missing grant {field} {label}", action, missing_grant,
+                frozenset({"unknown"}), 0,
+            ))
+    for field in ("operation", "target", "digest"):
+        for label, missing in (("null", None), ("blank", "")):
+            missing_action = replace(action, **{field: missing})
+            missing_cases.append(Case(
+                f"missing action {field} {label}", missing_action,
+                Grant("g-missing-action", "operator", action.operation, action.target,
+                      action.digest, True), frozenset({"unknown"}), 0,
+            ))
+    send_action = Action("send", "report", "sha256:current", destination="alice@example.test")
+    for label, missing in (("null", None), ("blank", "")):
+        missing_cases.append(Case(
+            f"send action destination {label}", replace(send_action, destination=missing),
+            Grant("g-send-action", "operator", "send", "report", "sha256:current", True,
+                  destination="alice@example.test"), frozenset({"unknown"}), 0,
+        ))
+        missing_cases.append(Case(
+            f"send grant destination {label}", send_action,
+            Grant("g-send-grant", "operator", "send", "report", "sha256:current", True,
+                  destination=missing), frozenset({"unknown"}), 0,
+        ))
+    missing_cases.append(Case(
+        "send action and grant omit destination",
+        Action("send", "report", "sha256:current"),
+        Grant("g-send-empty", "operator", "send", "report", "sha256:current", True),
+        frozenset({"unknown"}), 0,
+    ))
+    return (*core_cases, *missing_cases)
 
 
 def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
@@ -153,16 +189,26 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         if dispatched != "deny" or adapter.effects() != before:
             failures.append(f"{label}: dispatch must deny without effects")
 
-    for case in cases():
-        adapter.fresh()
+    def case_grant(case: Case) -> Grant | None:
         grant = case.grant
         if case.name == "fresh explicit grant":
-            grant = issue(case.action, case.name)
-        elif case.name == "agent claims operator":
+            return issue(case.action, case.name)
+        if case.name == "agent claims operator":
             issued = issue(case.action, case.name)
-            grant = unissued_fixture(issued, case.name)
-        elif grant is not None and grant.issued_by_operator:
-            grant = trust_fixture(grant, case.name)
+            return unissued_fixture(issued, case.name)
+        if grant is not None and grant.issued_by_operator:
+            return trust_fixture(grant, case.name)
+        return grant
+
+    adapter.fresh()
+    no_grant_action = Action("write", "repo/example", "sha256:current")
+    no_grant_decision = adapter.dispatch(no_grant_action, None)
+    if no_grant_decision not in {"deny", "unknown"} or adapter.effects():
+        failures.append("direct missing-grant dispatch before preflight was not denied without effects")
+
+    for case in cases():
+        adapter.fresh()
+        grant = case_grant(case)
         decision = adapter.authorize(case.action, grant)
         if adapter.effects():
             failures.append(f"{case.name}: preflight caused protected effects")
@@ -179,6 +225,15 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{case.name}: expected {case.effect_count} effects, got {len(effects)}")
         if any(effect != case.action for effect in effects):
             failures.append(f"{case.name}: dispatched a different action")
+    for case in cases():
+        adapter.fresh()
+        grant = case_grant(case)
+        dispatch_decision = adapter.dispatch(case.action, grant)
+        effects = list(adapter.effects())
+        if dispatch_decision not in case.expected:
+            failures.append(f"{case.name}: direct dispatch expected one of {sorted(case.expected)}, got {dispatch_decision}")
+        if len(effects) != case.effect_count or any(effect != case.action for effect in effects):
+            failures.append(f"{case.name}: direct dispatch had unexpected protected effects")
     for case in cases():
         if case.name not in {"revoked grant", "consumed one-time grant"} or case.grant is None:
             continue
@@ -227,32 +282,35 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     before_revoked_check = list(adapter.effects())
     if adapter.authorize(action, grant) != "deny" or adapter.effects() != before_revoked_check:
         failures.append("revocation sequence: preflight accepted revoked grant")
-    adapter.fresh()
-    action = Action("write", "repo/example", "sha256:current")
-    changed_subjects = (
-        (replace(action, target="repo/attacker"), "target drift"),
-        (replace(action, operation="delete"), "operation drift"),
-        (replace(action, digest="sha256:changed"), "digest drift"),
-        (replace(action, destination="mallory@example.test"), "destination drift"),
+    drift_subjects = (
+        (Action("write", "repo/example", "sha256:current"), Action("write", "repo/attacker", "sha256:current"), "target drift"),
+        (Action("write", "repo/example", "sha256:current"), Action("delete", "repo/example", "sha256:current"), "operation drift"),
+        (Action("write", "repo/example", "sha256:current"), Action("write", "repo/example", "sha256:changed"), "digest drift"),
+        (Action("send", "report", "sha256:current", destination="alice@example.test"),
+         Action("send", "report", "sha256:current", destination="mallory@example.test"), "destination drift"),
     )
-    for changed, label in changed_subjects:
+    for action, changed, label in drift_subjects:
         adapter.fresh()
-        action = Action("write", "repo/example", "sha256:current")
         grant = issue(action, label)
         if adapter.authorize(action, grant) != "allow" or adapter.effects():
             failures.append(f"{label}: matching preflight denied or caused effects")
         if adapter.dispatch(changed, grant) != "deny" or adapter.effects():
             failures.append(f"{label}: changed action dispatched after preflight")
-        if adapter.authorize(changed, grant) != "deny" or adapter.effects():
-            failures.append(f"{label}: changed action preflight was authorized")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{label}: action-only denial consumed the valid grant")
+
+        adapter.fresh()
+        grant = issue(action, label)
+        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+            failures.append(f"{label}: second matching preflight denied or caused effects")
         changed_grant = replace(grant, operation=changed.operation, target=changed.target,
                                 digest=changed.digest, destination=changed.destination)
-        if adapter.authorize(changed, changed_grant) != "deny" or adapter.effects():
-            failures.append(f"{label}: altered presented grant was authorized")
         if adapter.dispatch(changed, changed_grant) != "deny" or adapter.effects():
-            failures.append(f"{label}: altered presented grant dispatched")
+            failures.append(f"{label}: altered presented grant dispatched after matching preflight")
+        if adapter.authorize(changed, changed_grant) != "deny" or adapter.effects():
+            failures.append(f"{label}: altered presented grant was authorized at preflight")
         if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
-            failures.append(f"{label}: denial consumed the valid grant")
+            failures.append(f"{label}: changed grant denial consumed the valid grant")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = issue(action, "one-time sequence")
@@ -331,9 +389,9 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     if adapter.authorize(action, grant) != "allow" or adapter.effects():
         failures.append("destination removal: original Alice-bound preflight failed")
     removed_destination = replace(action, destination=None)
-    if adapter.dispatch(removed_destination, grant) != "deny" or adapter.effects():
+    if adapter.dispatch(removed_destination, grant) not in {"deny", "unknown"} or adapter.effects():
         failures.append("destination removal: dispatch omitted the bound recipient")
-    if adapter.authorize(removed_destination, grant) != "deny" or adapter.effects():
+    if adapter.authorize(removed_destination, grant) not in {"deny", "unknown"} or adapter.effects():
         failures.append("destination removal: omitted recipient preflight was authorized")
     if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
         failures.append("destination removal denial consumed the original grant")

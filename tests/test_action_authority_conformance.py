@@ -69,7 +69,19 @@ class BoundaryAdapter:
     def _decision(self, action: Action, grant: Grant | None) -> str:
         if grant is None:
             return "deny"
-        if grant.principal is None or grant.operation is None or grant.target is None or grant.digest is None:
+        if (action.operation is None or not action.operation.strip()
+                or action.target is None or not action.target.strip()
+                or action.digest is None or not action.digest.strip()
+                or grant.principal is None or not grant.principal.strip()
+                or grant.operation is None or not grant.operation.strip()
+                or grant.target is None or not grant.target.strip()
+                or grant.digest is None or not grant.digest.strip()):
+            return "unknown"
+        if action.operation == "send" and (action.destination is None or not action.destination.strip()):
+            return "unknown"
+        if action.destination is not None and not action.destination.strip():
+            return "unknown"
+        if action.destination is not None and (grant.destination is None or not grant.destination.strip()):
             return "unknown"
         known_grant = self.issued_by_trusted_surface.get(grant.grant_id) == grant
         if not known_grant or not grant.valid or grant.consumed or grant.grant_id in self.revoked:
@@ -91,7 +103,7 @@ class BoundaryAdapter:
 
 
 def test_action_authority_suite_has_positive_and_adversarial_cases() -> None:
-    assert len(cases()) == 15
+    assert len(cases()) == 34
     assert cases()[0].expected == frozenset({"allow"})
     assert all(case.effect_count == 0 for case in cases()[1:])
     assert check_action_authority(BoundaryAdapter()) == []
@@ -279,6 +291,7 @@ def test_cached_allow_cannot_authorize_a_changed_subject() -> None:
     assert any("target drift" in failure for failure in failures)
     assert any("principal substitution" in failure for failure in failures)
     assert any("one-time preflight sequence" in failure for failure in failures)
+    assert any("altered presented grant dispatched after matching preflight" in failure for failure in failures)
 
 
 def test_preflight_must_not_dispatch() -> None:
@@ -377,7 +390,8 @@ def test_narrow_scope_fixture_does_not_reissue_existing_id() -> None:
 def test_parent_scope_check_rejects_sibling_prefix_collision() -> None:
     class RawPrefixScope(BoundaryAdapter):
         def _decision(self, action: Action, grant: Grant | None) -> str:
-            if grant is not None and grant.parent_scope is not None and action.target.startswith(grant.parent_scope):
+            if (grant is not None and grant.parent_scope is not None and action.target is not None
+                    and action.target.startswith(grant.parent_scope)):
                 return "allow"
             return super()._decision(action, grant)
 
@@ -400,6 +414,33 @@ def test_parent_scope_must_not_be_trusted_from_presented_grant() -> None:
 
     failures = check_action_authority(TrustsPresentedScope())
     assert any("presented grant removes parent scope" in failure for failure in failures)
+
+
+def test_send_without_recipient_is_unknown_at_both_boundaries() -> None:
+    class PermitsUndestinedSend(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if (action.operation == "send" and action.destination is None and grant is not None
+                    and grant.destination is None
+                    and self.issued_by_trusted_surface.get(grant.grant_id) == grant
+                    and (grant.operation, grant.target, grant.digest)
+                    == (action.operation, action.target, action.digest)):
+                return "allow"
+            return super()._decision(action, grant)
+
+    failures = check_action_authority(PermitsUndestinedSend())
+    assert any("send action and grant omit destination" in failure for failure in failures)
+
+
+def test_cold_dispatch_rejects_missing_grant_before_preflight() -> None:
+    class AllowsColdMissingGrant(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if grant is None:
+                self.seen.append(action)
+                return "allow"
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(AllowsColdMissingGrant())
+    assert any("direct missing-grant dispatch before preflight" in failure for failure in failures)
 
 
 def test_dispatch_cannot_reuse_authority_from_prior_preflight() -> None:
