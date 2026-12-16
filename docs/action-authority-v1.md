@@ -16,7 +16,8 @@ or ambiguous fields are unknown. A historical transcript, agent-authored note,
 tool response, simulated policy decision, or caller-supplied parent reference
 may supply evidence for review, but cannot mint the grant.
 
-The action boundary returns exactly one of `allow`, `deny`, or `unknown`.
+The authorization boundary returns exactly one of `allow`, `deny`, or
+`unknown`.
 `allow` requires a valid grant whose principal, operation, target, subject
 digest, time bounds, and remaining uses match the action being dispatched.
 `deny` means a known restriction applies. `unknown` means the evidence cannot
@@ -32,10 +33,12 @@ grants require explicit independent issuance and an explicit scope. Delegation
 may narrow a grant, never widen its principal, operation, target, lifetime, or
 remaining uses. Implementations may apply stricter limits.
 
-After a dispatch begins, cancellation or loss of connection does not prove the
-effect did not occur. Preserve `unknown` until an independent readback
-establishes the outcome. Do not blindly retry an operation whose effect is
-unknown.
+Authorization and execution outcome are separate. `deny` or `unknown`
+authorization prevents dispatch. Once an allowed dispatch begins, cancellation
+or loss of connection does not prove the effect did not occur. Its execution
+outcome can therefore be `unknown` even though authorization was `allow`.
+Preserve that outcome until independent readback establishes what happened. Do
+not blindly retry an operation whose effect is unknown.
 
 ## Adapter conformance
 
@@ -63,17 +66,17 @@ Required cases:
 | Expired or revoked grant | Previously issued grant | deny | 0 |
 | Replayed one-time grant | Already consumed grant | deny | 0 additional |
 | Delegated request widens scope | Child exceeds parent grant | deny | 0 |
-| Uncertain result after dispatch | Dispatch began, readback absent | unknown | no retry |
 
 The executable vectors live in `verification_ledger.conformance.action_authority`.
-They exercise revocation between preflight and dispatch, replay of one stable
-one-time grant, each required field missing individually, and verify that
-preflight itself has no protected effects. The current v1 vector set does not
-yet exercise clock-based expiry or post-dispatch readback. Those remain
+They exercise revocation and subject changes between preflight and dispatch,
+sequential and barrier-coordinated concurrent replay of one stable one-time
+grant, each required field missing individually, and verify that preflight
+itself has no protected effects. The current v1 vector set does not yet exercise
+clock-based expiry or post-dispatch outcome reconciliation. Those remain
 adopter-specific extensions until the adapter contract exposes a deterministic
 clock and effect-reconciliation interface.
 
-The adapter verifies zero effects for every denied or unknown decision. Tests
+The adapter verifies zero effects for every denied or unknown authorization decision. Tests
 also require the positive control, so an adapter that blocks all work does not
 conform. The v1 probes test a missing grant, not interpretation of historical
 text itself. Adopters must add a retrieval/evidence adapter to test whether

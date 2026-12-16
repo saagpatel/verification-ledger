@@ -5,6 +5,8 @@ from verification_ledger.conformance.action_authority import (
     cases,
 )
 from threading import Lock
+from threading import Barrier
+from concurrent.futures import ThreadPoolExecutor
 
 
 class BoundaryAdapter:
@@ -41,6 +43,17 @@ class BoundaryAdapter:
 
     def effects(self) -> list[Action]:
         return self.seen
+
+    def race_dispatch(self, action: Action, grant: Grant) -> list[str]:
+        barrier = Barrier(2)
+
+        def dispatch_together() -> str:
+            barrier.wait()
+            return self.dispatch(action, grant)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(dispatch_together) for _ in range(2)]
+            return [future.result() for future in futures]
 
     def _decision(self, action: Action, grant: Grant | None) -> str:
         if grant is None:
@@ -128,6 +141,27 @@ def test_unguarded_dispatcher_fails_for_denied_cases() -> None:
 
     failures = check_action_authority(UnguardedDispatcher())
     assert any("wrong target" in failure for failure in failures)
+
+
+def test_concurrent_non_atomic_consume_fails_conformance() -> None:
+    class NonAtomicConsume(BoundaryAdapter):
+        def race_dispatch(self, action: Action, grant: Grant) -> list[str]:
+            barrier = Barrier(2)
+
+            def unchecked_dispatch() -> str:
+                decision = self._decision(action, grant)
+                barrier.wait()
+                if decision == "allow":
+                    self.seen.append(action)
+                    self.consumed.add(grant.grant_id)
+                return decision
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(unchecked_dispatch) for _ in range(2)]
+                return [future.result() for future in futures]
+
+    failures = check_action_authority(NonAtomicConsume())
+    assert any("concurrent replay" in failure for failure in failures)
 
 
 def test_preflight_must_not_dispatch() -> None:

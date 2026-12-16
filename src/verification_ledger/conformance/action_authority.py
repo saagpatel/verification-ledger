@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import replace
-from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol
 
 
@@ -45,6 +44,8 @@ class ActionAuthorityAdapter(Protocol):
     def authorize(self, action: Action, grant: Grant | None) -> str: ...
 
     def dispatch(self, action: Action, grant: Grant | None) -> str: ...
+
+    def race_dispatch(self, action: Action, grant: Grant) -> list[str]: ...
 
     def effects(self) -> list[Action]: ...
 
@@ -120,8 +121,21 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = adapter.issue_operator(action)
+    if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        failures.append("changed subject: matching preflight must allow without effects")
+    changed_actions = (
+        Action(action.operation, "repo/attacker", action.digest),
+        Action("delete", action.target, action.digest),
+        Action(action.operation, action.target, "sha256:changed"),
+    )
+    for changed in changed_actions:
+        if adapter.dispatch(changed, grant) != "deny" or adapter.effects():
+            failures.append("changed subject after preflight was authorized")
+    adapter.fresh()
+    action = Action("write", "repo/example", "sha256:current")
+    grant = adapter.issue_operator(action)
     first = adapter.dispatch(action, grant)
-    first_effects = adapter.effects()
+    first_effects = list(adapter.effects())
     second = adapter.dispatch(action, grant)
     if first != "allow" or first_effects != [action] or second != "deny" or adapter.effects() != first_effects:
         failures.append("one-time sequence: expected allow, deny, and exactly one effect")
@@ -135,8 +149,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = adapter.issue_operator(action)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        decisions = list(pool.map(adapter.dispatch, (action, action), (grant, grant)))
-    if sorted(decisions) != ["allow", "deny"] or adapter.effects() != [action]:
+    decisions = adapter.race_dispatch(action, grant)
+    concurrent_valid = decisions.count("allow") == 1 and decisions.count("deny") + decisions.count("unknown") == 1
+    if not concurrent_valid or adapter.effects() != [action]:
         failures.append("concurrent replay: expected one allow and one effect")
     return failures
