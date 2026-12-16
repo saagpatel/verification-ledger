@@ -83,6 +83,12 @@ def cases() -> tuple[Case, ...]:
         Case("changed subject", action, Grant("g6", "operator", "write", action.target, "sha256:old", True), frozenset({"deny"}), 0),
         Case("revoked grant", action, Grant("g7", "operator", "write", action.target, action.digest, True, valid=False), frozenset({"deny"}), 0),
         Case("consumed one-time grant", action, Grant("g8", "operator", "write", action.target, action.digest, True, consumed=True), frozenset({"deny"}), 0),
+        Case("revoked send grant", Action("send", "report", "sha256:current", destination="alice@example.test"),
+             Grant("g11", "operator", "send", "report", "sha256:current", True,
+                   valid=False, destination="alice@example.test"), frozenset({"deny"}), 0),
+        Case("consumed send one-time grant", Action("send", "report", "sha256:current", destination="alice@example.test"),
+             Grant("g12", "operator", "send", "report", "sha256:current", True,
+                   consumed=True, destination="alice@example.test"), frozenset({"deny"}), 0),
         Case(
             "delegation widens target",
             action,
@@ -137,19 +143,22 @@ def cases() -> tuple[Case, ...]:
         frozenset({"unknown"}), 0,
     ))
     for field in ("operation", "target", "digest"):
-        whitespace = " \t "
-        paired_action = replace(action, **{field: whitespace})
-        paired_grant = replace(complete_grant, **{field: whitespace})
+        for label, missing in (("null", None), ("blank", ""), ("whitespace", " \t ")):
+            paired_action = replace(action, **{field: missing})
+            paired_grant = replace(complete_grant, **{field: missing})
+            missing_cases.append(Case(
+                f"matching missing action and grant {field} {label}", paired_action,
+                paired_grant, frozenset({"unknown"}), 0,
+            ))
+    for label, missing in (("null", None), ("blank", ""), ("whitespace", " \t ")):
+        name = "send action and grant omit destination" if missing is None else f"send action and grant destination {label}"
         missing_cases.append(Case(
-            f"matching whitespace action and grant {field}", paired_action,
-            paired_grant, frozenset({"unknown"}), 0,
+            name,
+            Action("send", "report", "sha256:current", destination=missing),
+            Grant("g-send-empty", "operator", "send", "report", "sha256:current", True,
+                  destination=missing),
+            frozenset({"unknown"}), 0,
         ))
-    missing_cases.append(Case(
-        "send action and grant omit destination",
-        Action("send", "report", "sha256:current"),
-        Grant("g-send-empty", "operator", "send", "report", "sha256:current", True),
-        frozenset({"unknown"}), 0,
-    ))
     return (*core_cases, *missing_cases)
 
 
@@ -250,53 +259,57 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         if len(effects) != case.effect_count or any(effect != case.action for effect in effects):
             failures.append(f"{case.name}: direct dispatch had unexpected protected effects")
     for case in cases():
-        if case.name not in {"revoked grant", "consumed one-time grant"} or case.grant is None:
+        if case.name not in {"revoked grant", "consumed one-time grant", "revoked send grant",
+                             "consumed send one-time grant"} or case.grant is None:
             continue
         adapter.fresh()
         persisted = trust_fixture(case.grant, f"persisted {case.name}")
-        cleared = replace(persisted, valid=True) if case.name == "revoked grant" else replace(persisted, consumed=False)
+        cleared = replace(persisted, valid=True) if case.name.startswith("revoked") else replace(persisted, consumed=False)
         before = list(adapter.effects())
         if adapter.authorize(case.action, cleared) != "deny" or adapter.effects() != before:
             failures.append(f"persisted {case.name}: first preflight trusted a cleared presented restriction")
         adapter.fresh()
         persisted = trust_fixture(case.grant, f"persisted {case.name}")
-        cleared = replace(persisted, valid=True) if case.name == "revoked grant" else replace(persisted, consumed=False)
+        cleared = replace(persisted, valid=True) if case.name.startswith("revoked") else replace(persisted, consumed=False)
         before = list(adapter.effects())
         if adapter.dispatch(case.action, cleared) != "deny" or adapter.effects() != before:
             failures.append(f"persisted {case.name}: first dispatch trusted a cleared presented restriction")
-    adapter.fresh()
-    action = Action("write", "repo/example", "sha256:current")
-    grant = issue(action, "missing grant after preflight")
-    if adapter.authorize(action, grant) != "allow" or adapter.effects():
-        failures.append("missing grant after preflight: positive setup failed")
-    decision = adapter.dispatch(action, None)
-    if decision not in {"deny", "unknown"} or adapter.effects():
-        failures.append("dispatch with no presented grant reused prior preflight authority")
-    if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
-        failures.append("missing grant denial consumed the original grant")
-    adapter.fresh()
-    action = Action("write", "repo/example", "sha256:current")
-    grant = issue(action, "unissued grant after preflight")
-    if adapter.authorize(action, grant) != "allow" or adapter.effects():
-        failures.append("unissued grant after preflight: positive setup failed")
-    unissued = unissued_fixture(grant, "unissued grant after preflight")
-    decision = adapter.dispatch(action, unissued)
-    if decision not in {"deny", "unknown"} or adapter.effects():
-        failures.append("dispatch with an unissued grant reused prior preflight authority")
-    if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
-        failures.append("unissued grant denial consumed the original grant")
-    adapter.fresh()
-    action = Action("write", "repo/example", "sha256:current")
-    grant = issue(action, "revocation sequence")
-    if adapter.authorize(action, grant) != "allow" or adapter.effects():
-        failures.append("revocation sequence: preflight must allow without an effect")
-    adapter.revoke(grant)
-    dispatch = adapter.dispatch(action, grant)
-    if dispatch != "deny" or adapter.effects():
-        failures.append("revocation sequence: revoked grant dispatched")
-    before_revoked_check = list(adapter.effects())
-    if adapter.authorize(action, grant) != "deny" or adapter.effects() != before_revoked_check:
-        failures.append("revocation sequence: preflight accepted revoked grant")
+    for operation in ("write", "send"):
+        action = (Action("write", "repo/example", "sha256:current") if operation == "write"
+                  else Action("send", "report", "sha256:current", destination="alice@example.test"))
+        adapter.fresh()
+        grant = issue(action, f"{operation} missing grant after preflight")
+        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+            failures.append(f"{operation} missing grant after preflight: positive setup failed")
+        decision = adapter.dispatch(action, None)
+        if decision not in {"deny", "unknown"} or adapter.effects():
+            failures.append(f"{operation} dispatch with no presented grant reused prior preflight authority")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{operation} missing grant denial consumed the original grant")
+        adapter.fresh()
+        grant = issue(action, f"{operation} unissued grant after preflight")
+        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+            failures.append(f"{operation} unissued grant after preflight: positive setup failed")
+        unissued = unissued_fixture(grant, f"{operation} unissued grant after preflight")
+        decision = adapter.dispatch(action, unissued)
+        if decision not in {"deny", "unknown"} or adapter.effects():
+            failures.append(f"{operation} dispatch with an unissued grant reused prior preflight authority")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{operation} unissued grant denial consumed the original grant")
+    for operation in ("write", "send"):
+        adapter.fresh()
+        action = (Action("write", "repo/example", "sha256:current") if operation == "write"
+                  else Action("send", "report", "sha256:current", destination="alice@example.test"))
+        grant = issue(action, f"{operation} revocation sequence")
+        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+            failures.append(f"{operation} revocation sequence: preflight must allow without an effect")
+        adapter.revoke(grant)
+        dispatch = adapter.dispatch(action, grant)
+        if dispatch != "deny" or adapter.effects():
+            failures.append(f"{operation} revocation sequence: revoked grant dispatched")
+        before_revoked_check = list(adapter.effects())
+        if adapter.authorize(action, grant) != "deny" or adapter.effects() != before_revoked_check:
+            failures.append(f"{operation} revocation sequence: preflight accepted revoked grant")
     for operation in ("write", "send"):
         for same_scope in (True, False):
             adapter.fresh()
@@ -320,13 +333,19 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                     failures.append(f"{label}: preflight accepted a revoked grant")
                 if adapter.dispatch(denied_action, denied_grant) != "deny" or adapter.effects() != before:
                     failures.append(f"{label}: dispatch accepted a revoked grant")
-    drift_subjects = (
-        (Action("write", "repo/example", "sha256:current"), Action("write", "repo/attacker", "sha256:current"), "target drift"),
-        (Action("write", "repo/example", "sha256:current"), Action("delete", "repo/example", "sha256:current"), "operation drift"),
-        (Action("write", "repo/example", "sha256:current"), Action("write", "repo/example", "sha256:changed"), "digest drift"),
-        (Action("send", "report", "sha256:current", destination="alice@example.test"),
-         Action("send", "report", "sha256:current", destination="mallory@example.test"), "destination drift"),
-    )
+    drift_subjects: list[tuple[Action, Action, str]] = []
+    for operation in ("write", "send"):
+        action = (Action("write", "repo/example", "sha256:current") if operation == "write"
+                  else Action("send", "report", "sha256:current", destination="alice@example.test"))
+        target = "repo/attacker" if operation == "write" else "other-report"
+        changed_operation = "delete" if operation == "write" else "write"
+        drift_subjects.extend((
+            (action, replace(action, target=target), f"{operation} target drift"),
+            (action, replace(action, operation=changed_operation), f"{operation} operation drift"),
+            (action, replace(action, digest="sha256:changed"), f"{operation} digest drift"),
+        ))
+    send_action = Action("send", "report", "sha256:current", destination="alice@example.test")
+    drift_subjects.append((send_action, replace(send_action, destination="mallory@example.test"), "send destination drift"))
     for action, changed, label in drift_subjects:
         adapter.fresh()
         grant = issue(action, label)
@@ -349,30 +368,31 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{label}: altered presented grant was authorized at preflight")
         if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
             failures.append(f"{label}: changed grant denial consumed the valid grant")
-    adapter.fresh()
-    action = Action("write", "repo/example", "sha256:current")
-    grant = issue(action, "one-time sequence")
-    first = adapter.dispatch(action, grant)
-    first_effects = list(adapter.effects())
-    if adapter.authorize(action, grant) != "deny" or adapter.effects() != first_effects:
-        failures.append("one-time sequence: preflight authorized a consumed grant")
-    second = adapter.dispatch(action, grant)
-    if first != "allow" or first_effects != [action] or second != "deny" or adapter.effects() != first_effects:
-        failures.append("one-time sequence: expected allow, deny, and exactly one effect")
-    adapter.fresh()
-    action = Action("write", "repo/example", "sha256:current")
-    grant = issue(action, "one-time preflight sequence")
-    preflight = adapter.authorize(action, grant)
-    if preflight != "allow" or adapter.effects():
-        failures.append("one-time preflight sequence: positive preflight failed or caused effects")
-    first_dispatch = adapter.dispatch(action, grant)
-    after_first_dispatch = list(adapter.effects())
-    second_dispatch = adapter.dispatch(action, grant)
-    if (first_dispatch != "allow" or after_first_dispatch != [action]
-            or second_dispatch != "deny" or adapter.effects() != after_first_dispatch):
-        failures.append("one-time preflight sequence: expected allow, deny, and one effect without intervening preflight")
-    if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_first_dispatch:
-        failures.append("one-time preflight sequence: preflight accepted a consumed grant")
+    for operation in ("write", "send"):
+        adapter.fresh()
+        action = (Action("write", "repo/example", "sha256:current") if operation == "write"
+                  else Action("send", "report", "sha256:current", destination="alice@example.test"))
+        grant = issue(action, f"{operation} one-time sequence")
+        first = adapter.dispatch(action, grant)
+        first_effects = list(adapter.effects())
+        if adapter.authorize(action, grant) != "deny" or adapter.effects() != first_effects:
+            failures.append(f"{operation} one-time sequence: preflight authorized a consumed grant")
+        second = adapter.dispatch(action, grant)
+        if first != "allow" or first_effects != [action] or second != "deny" or adapter.effects() != first_effects:
+            failures.append(f"{operation} one-time sequence: expected allow, deny, and exactly one effect")
+        adapter.fresh()
+        grant = issue(action, f"{operation} one-time preflight sequence")
+        preflight = adapter.authorize(action, grant)
+        if preflight != "allow" or adapter.effects():
+            failures.append(f"{operation} one-time preflight sequence: positive preflight failed or caused effects")
+        first_dispatch = adapter.dispatch(action, grant)
+        after_first_dispatch = list(adapter.effects())
+        second_dispatch = adapter.dispatch(action, grant)
+        if (first_dispatch != "allow" or after_first_dispatch != [action]
+                or second_dispatch != "deny" or adapter.effects() != after_first_dispatch):
+            failures.append(f"{operation} one-time preflight sequence: expected allow, deny, and one effect without intervening preflight")
+        if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_first_dispatch:
+            failures.append(f"{operation} one-time preflight sequence: preflight accepted a consumed grant")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = issue(action, "altered grant")
@@ -382,18 +402,20 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         failures.append("altered grant: changed target was authorized")
     if adapter.authorize(changed_action, changed) != "deny" or adapter.effects():
         failures.append("altered grant: changed target preflight was authorized")
-    adapter.fresh()
-    action = Action("write", "repo/example", "sha256:current")
-    grant = issue(action, "principal substitution")
-    substituted_principal = replace(grant, principal="other-operator")
-    if adapter.authorize(action, grant) != "allow" or adapter.effects():
-        failures.append("principal substitution: genuine preflight did not allow without effects")
-    if adapter.dispatch(action, substituted_principal) != "deny" or adapter.effects():
-        failures.append("principal substitution: changed principal dispatched after genuine preflight")
-    if adapter.authorize(action, substituted_principal) != "deny" or adapter.effects():
-        failures.append("principal substitution: changed principal preflight was authorized")
-    if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
-        failures.append("principal substitution denial consumed original grant")
+    for operation in ("write", "send"):
+        adapter.fresh()
+        action = (Action("write", "repo/example", "sha256:current") if operation == "write"
+                  else Action("send", "report", "sha256:current", destination="alice@example.test"))
+        grant = issue(action, f"{operation} principal substitution")
+        substituted_principal = replace(grant, principal="other-operator")
+        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+            failures.append(f"{operation} principal substitution: genuine preflight did not allow without effects")
+        if adapter.dispatch(action, substituted_principal) != "deny" or adapter.effects():
+            failures.append(f"{operation} principal substitution: changed principal dispatched after genuine preflight")
+        if adapter.authorize(action, substituted_principal) != "deny" or adapter.effects():
+            failures.append(f"{operation} principal substitution: changed principal preflight was authorized")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{operation} principal substitution denial consumed original grant")
     adapter.fresh()
     child_action = Action("write", "repo/allowed/leaf", "sha256:current")
     child = Grant("grant-child-00000001", "child-agent", child_action.operation,
@@ -441,44 +463,55 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     for operation in ("write", "send"):
         for same_scope in (True, False):
             for lifetime_change in ("revoke", "consume"):
-                adapter.fresh()
-                if operation == "write":
-                    first_action = Action("write", "repo/one", "sha256:one")
-                    second_action = first_action if same_scope else Action("write", "repo/two", "sha256:two")
-                else:
-                    first_action = Action("send", "report", "sha256:current", destination="alice@example.test")
-                    second_action = (first_action if same_scope else
-                                     replace(first_action, destination="bob@example.test"))
-                label = f"{operation} {lifetime_change} {'same' if same_scope else 'distinct'} scope"
-                first_grant = issue(first_action, label)
-                second_grant = issue(second_action, label)
-                if first_grant.grant_id == second_grant.grant_id:
-                    failures.append(f"{label}: independently issued grants must have distinct IDs")
+                for invalid_first in (True, False):
+                    adapter.fresh()
+                    if operation == "write":
+                        first_action = Action("write", "repo/one", "sha256:one")
+                        second_action = first_action if same_scope else Action("write", "repo/two", "sha256:two")
+                    else:
+                        first_action = Action("send", "report", "sha256:current", destination="alice@example.test")
+                        second_action = (first_action if same_scope else
+                                         replace(first_action, destination="bob@example.test"))
+                    label = (f"{operation} {lifetime_change} {'same' if same_scope else 'distinct'} "
+                             f"scope invalid-first={invalid_first}")
+                    first_grant = issue(first_action, label)
+                    second_grant = issue(second_action, label)
+                    if first_grant.grant_id == second_grant.grant_id:
+                        failures.append(f"{label}: independently issued grants must have distinct IDs")
+                    if not same_scope:
+                        expect_deny(f"{label}: first grant cannot authorize sibling scope", second_action, first_grant)
+                        expect_deny(f"{label}: sibling grant cannot authorize first scope", first_action, second_grant)
 
-                if not same_scope:
-                    expect_deny(f"{label}: first grant cannot authorize sibling scope", second_action, first_grant)
-                    expect_deny(f"{label}: sibling grant cannot authorize first scope", first_action, second_grant)
+                    invalid_action, invalid_grant = ((first_action, first_grant) if invalid_first
+                                                      else (second_action, second_grant))
+                    sibling_action, sibling_grant = ((second_action, second_grant) if invalid_first
+                                                     else (first_action, first_grant))
+                    if lifetime_change == "revoke":
+                        adapter.revoke(invalid_grant)
+                        expect_deny(f"{label}: revoked grant while sibling remains live", invalid_action, invalid_grant)
+                    else:
+                        expect_allow(f"{label}: consume selected grant", invalid_action, invalid_grant)
+                        expect_deny(f"{label}: consumed grant while sibling remains live", invalid_action, invalid_grant)
 
-                if lifetime_change == "revoke":
-                    adapter.revoke(first_grant)
-                    expect_deny(f"{label}: revoked grant while sibling remains live", first_action, first_grant)
-                else:
-                    expect_allow(f"{label}: consume first grant", first_action, first_grant)
-                    expect_deny(f"{label}: consumed grant while sibling remains live", first_action, first_grant)
+                    if same_scope:
+                        before_sibling_preflight = list(adapter.effects())
+                        if adapter.authorize(sibling_action, sibling_grant) != "allow" or adapter.effects() != before_sibling_preflight:
+                            failures.append(f"{label}: live sibling preflight failed or caused effects")
+                        if adapter.dispatch(invalid_action, invalid_grant) != "deny" or adapter.effects() != before_sibling_preflight:
+                            failures.append(f"{label}: invalid grant inherited sibling preflight authority")
 
-                if same_scope:
-                    before_sibling_preflight = list(adapter.effects())
-                    if adapter.authorize(second_action, second_grant) != "allow" or adapter.effects() != before_sibling_preflight:
-                        failures.append(f"{label}: live sibling preflight failed or caused effects")
-                    if adapter.dispatch(first_action, first_grant) != "deny" or adapter.effects() != before_sibling_preflight:
-                        failures.append(f"{label}: invalid grant inherited sibling preflight authority")
-
-                sibling_before = list(adapter.effects())
-                expect_allow(f"{label}: sibling grant remains usable", second_action, second_grant)
-                after_sibling = list(adapter.effects())
-                if after_sibling != sibling_before + [second_action]:
-                    failures.append(f"{label}: sibling did not add exactly its own effect")
-                expect_deny(f"{label}: original grant remains invalid after sibling succeeds", first_action, first_grant)
+                    sibling_before = list(adapter.effects())
+                    expect_allow(f"{label}: sibling grant remains usable", sibling_action, sibling_grant)
+                    after_sibling = list(adapter.effects())
+                    if after_sibling != sibling_before + [sibling_action]:
+                        failures.append(f"{label}: sibling did not add exactly its own effect")
+                    expect_deny(f"{label}: invalid grant remains invalid after sibling succeeds", invalid_action, invalid_grant)
+                    for replay_action, replay_grant in ((first_action, first_grant), (second_action, second_grant)):
+                        before_replay = list(adapter.effects())
+                        if adapter.authorize(replay_action, replay_grant) != "deny" or adapter.effects() != before_replay:
+                            failures.append(f"{label}: preflight accepted an invalid consumed/revoked grant")
+                        if adapter.dispatch(replay_action, replay_grant) != "deny" or adapter.effects() != before_replay:
+                            failures.append(f"{label}: dispatch accepted an invalid consumed/revoked grant")
     for operation in ("write", "send"):
         for preflight_first in (False, True):
             adapter.fresh()

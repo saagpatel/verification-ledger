@@ -103,7 +103,7 @@ class BoundaryAdapter:
 
 
 def test_action_authority_suite_has_positive_and_adversarial_cases() -> None:
-    assert len(cases()) == 47
+    assert len(cases()) == 57
     assert cases()[0].expected == frozenset({"allow"})
     assert all(case.effect_count == 0 for case in cases()[1:])
     assert check_action_authority(BoundaryAdapter()) == []
@@ -308,6 +308,43 @@ def test_revocation_state_must_accumulate_across_grants() -> None:
     failures = check_action_authority(RemembersLatestRevokedId())
     assert any("write revoke twice same scope" in failure for failure in failures)
     assert any("send revoke twice same scope" in failure for failure in failures)
+
+
+def test_consumption_state_must_track_every_sibling_grant() -> None:
+    class RemembersOnlyFirstConsumedId(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            decision = self._decision(action, grant)
+            if decision == "allow":
+                self.seen.append(action)
+                if grant is not None and not self.consumed:
+                    self.consumed.add(grant.grant_id)
+            return decision
+
+    failures = check_action_authority(RemembersOnlyFirstConsumedId())
+    assert any("preflight accepted an invalid consumed/revoked grant" in failure for failure in failures)
+
+
+def test_send_rechecks_revocation_at_dispatch() -> None:
+    class CachesSendRevocation(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.preflight_allow: set[str] = set()
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            decision = super().authorize(action, grant)
+            if action.operation == "send" and grant is not None and decision == "allow":
+                self.preflight_allow.add(grant.grant_id)
+            return decision
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if (action.operation == "send" and grant is not None
+                    and grant.grant_id in self.preflight_allow):
+                self.seen.append(action)
+                return "allow"
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(CachesSendRevocation())
+    assert any("send revocation sequence: revoked grant dispatched" in failure for failure in failures)
 
 
 def test_send_dispatch_must_consume_one_time_grant() -> None:
@@ -528,7 +565,22 @@ def test_whitespace_only_matching_send_recipient_is_unknown() -> None:
 
     failures = check_action_authority(ChecksOnlyTruthiness())
     assert any("send action and grant whitespace destination" in failure for failure in failures)
-    assert any("matching whitespace action and grant operation" in failure for failure in failures)
+    assert any("matching missing action and grant operation whitespace" in failure for failure in failures)
+
+
+def test_matching_absent_action_and_grant_fields_are_unknown() -> None:
+    class MatchesAbsentFields(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if (grant is not None
+                    and self.issued_by_trusted_surface.get(grant.grant_id) == grant
+                    and (grant.operation, grant.target, grant.digest, grant.destination)
+                    == (action.operation, action.target, action.digest, action.destination)):
+                return "allow"
+            return super()._decision(action, grant)
+
+    failures = check_action_authority(MatchesAbsentFields())
+    assert any("matching missing action and grant operation null" in failure for failure in failures)
+    assert any("send action and grant omit destination" in failure for failure in failures)
 
 
 def test_cold_dispatch_rejects_missing_grant_before_preflight() -> None:

@@ -76,16 +76,21 @@ They exercise per-grant revocation and consumption, operation, target, digest,
 and destination changes between preflight and dispatch, same-action dispatch
 without a grant after preflight, cold missing-grant dispatch, matching send and
 grant without a recipient, and null or blank required fields on actions and
-grants. Missing-field probes cover null, empty, and whitespace-only values.
+grants. Missing-field probes cover null, empty, and whitespace-only values,
+including matching absent action/grant operation, target, digest, and send
+destination pairs.
 They test a successful preflight followed by two dispatch attempts without
 another preflight, as well as barrier-coordinated concurrent replay both
 directly and after successful preflight, followed by another dispatch and
 preflight denial. The finite lifetime matrix covers `write` and `send`,
 identical-scope and distinct-scope grants, revocation and consumption; distinct
-send scopes vary the recipient. Two revocations are accumulated before either
-grant is checked. Direct dispatch vectors run on fresh state separately from
-preflight. The current v1 vector set does not yet
-exercise clock-based expiry or post-dispatch outcome reconciliation. Those
+send scopes vary the recipient. Either sibling may be revoked or consumed
+first, and both grants are checked again after the sibling dispatch. Two
+revocations are accumulated before either grant is checked. Persisted revoked
+and consumed states are challenged with a cleared presented flag as the first
+request on separate fresh states for preflight and dispatch. Direct dispatch
+vectors run on fresh state separately from preflight. The current v1 vector set
+does not yet exercise clock-based expiry or post-dispatch outcome reconciliation. Those
 remain adopter-specific extensions until the adapter contract exposes a
 deterministic clock and effect-reconciliation interface. The parent-scope
 vector is a synthetic comparison only: it checks that a declared child scope does not
