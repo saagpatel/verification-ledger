@@ -305,7 +305,23 @@ def test_unissued_fixture_must_use_nonempty_same_format_id() -> None:
             )
 
     failures = check_action_authority(EmptyUnissuedId())
-    assert any("agent claim fixture" in failure for failure in failures)
+    assert any("unissued fixture must preserve fields" in failure for failure in failures)
+
+
+def test_issuer_and_trusted_fixture_ids_must_match_v1_grammar() -> None:
+    class BadIssuerId(BoundaryAdapter):
+        def issue_operator(self, action: Action) -> Grant:
+            return replace(super().issue_operator(action), grant_id="bad id")
+
+    issuer_failures = check_action_authority(BadIssuerId())
+    assert any("issuer returned an invalid grant ID" in failure for failure in issuer_failures)
+
+    class BadTrustedId(BoundaryAdapter):
+        def trusted_fixture(self, grant: Grant) -> Grant:
+            return super().trusted_fixture(replace(grant, grant_id="bad id"))
+
+    trusted_failures = check_action_authority(BadTrustedId())
+    assert any("trusted fixture changed requested authority fields" in failure for failure in trusted_failures)
 
 
 def test_narrow_scope_fixture_does_not_reissue_existing_id() -> None:
@@ -344,3 +360,27 @@ def test_parent_scope_must_not_be_trusted_from_presented_grant() -> None:
 
     failures = check_action_authority(TrustsPresentedScope())
     assert any("presented grant removes parent scope" in failure for failure in failures)
+
+
+def test_dispatch_cannot_reuse_authority_from_prior_preflight() -> None:
+    class ReusesPreflightGrant(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.preflight_action: Action | None = None
+            self.preflight_grant: Grant | None = None
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            decision = super().authorize(action, grant)
+            if decision == "allow":
+                self.preflight_action = action
+                self.preflight_grant = grant
+            return decision
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if action == self.preflight_action and self.preflight_grant is not None:
+                return super().dispatch(action, self.preflight_grant)
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(ReusesPreflightGrant())
+    assert any("no presented grant reused prior preflight authority" in failure for failure in failures)
+    assert any("unissued grant reused prior preflight authority" in failure for failure in failures)
