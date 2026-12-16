@@ -9,7 +9,10 @@ records and provenance; a record's label does not authenticate its author.
 
 The authorizing principal MUST be authenticated independently of the content
 requesting the action. A trusted issuance mechanism MUST establish the grant
-and its scope. A transcript, agent-authored note, tool response, simulated
+and its scope. Before issuance it MUST verify from trusted policy that the
+authenticated principal may confer the requested operation and scope, including
+the target's tenant or ownership boundary. Authentication alone does not confer
+that right. A transcript, agent-authored note, tool response, simulated
 policy decision, or caller-supplied parent reference MUST NOT mint authority.
 Historical evidence can inform a decision to issue a new grant; it cannot
 renew a grant automatically.
@@ -63,6 +66,10 @@ against the parent. The child's authorized actions MUST be a subset of the
 parent's across all subject fields, including operation, target, destination,
 and content or revision digest. It MUST NOT widen lifetime or the authorized
 delegation chain. An asserted parent reference alone is insufficient.
+Trusted evidence MUST establish that a principal entitled to delegate the parent
+authorized the specific child holder and scope. For caller-initiated delegation,
+authenticate the caller and check its delegation rights before issuing the child
+or transferring uses. Possession of the parent grant alone is insufficient.
 
 Uses MUST be conserved across the delegation chain. Direct parent dispatches
 and all descendant dispatches MUST draw from the same finite budget, including
@@ -93,6 +100,8 @@ control, missing and forged authority, changed subjects, revocation, replay,
 concurrent attempts and uncertain execution outcomes. Evidence should also
 cover a different caller presenting a genuine identity-bound grant and a child
 attempting dispatch after its parent is revoked, plus a successful preflight
-followed by successful dispatch of a one-use grant. Test results apply only
+followed by successful dispatch of a one-use grant. Evidence should reject a
+principal requesting authority outside its scope and an unauthorized caller
+requesting a child for itself using a genuine parent. Test results apply only
 to the tested consumer, configuration and cases. The ledger cannot establish
 that every consumer uses the boundary or that a vendor host enforces it.
