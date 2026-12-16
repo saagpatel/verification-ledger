@@ -14,13 +14,18 @@ policy decision, or caller-supplied parent reference MUST NOT mint authority.
 Historical evidence can inform a decision to issue a new grant; it cannot
 renew a grant automatically.
 
-A grant MUST bind the principal, permitted operation, canonical target or
+A grant MUST bind the authorizing principal, intended holder, permitted operation, canonical target or
 explicit target scope, content or revision digest, destination when relevant,
 validity interval, delegation limits, and remaining uses. A send requires an
 explicit nonblank destination. The consumer MUST compare the action actually
 dispatched with the current grant, including its destination and digest.
 Scope comparisons MUST respect target boundaries; a shared textual prefix
 alone does not establish containment.
+
+The consumer MUST independently authenticate the dispatching identity and
+verify that it is the grant's intended holder or an explicitly authorized
+delegate. Possession of a genuine grant alone does not establish holder identity.
+Version 1 does not define bearer grants.
 
 ## Decisions and dispatch
 
@@ -65,6 +70,12 @@ issuance or charge dispatches against a shared ancestor budget. It MUST NOT
 allocate the same use to multiple children or retain transferred uses for
 direct parent dispatch. Implementations may apply stricter limits.
 
+At every descendant dispatch, the consumer MUST enforce current restrictions
+and invalidation throughout the ancestor chain, including when uses were
+transferred at issuance. Parent revocation, task cancellation or other
+invalidation prevents descendant dispatch. The consumer may check ancestors
+at dispatch or propagate invalidation with equivalent guarantees.
+
 ## Execution outcomes
 
 Authorization and execution outcome are separate. Once an allowed dispatch begins,
@@ -78,6 +89,8 @@ blindly retry an operation whose effect is unknown.
 A consumer should demonstrate the requirements at its actual action boundary
 using isolated synthetic effects. Evidence should cover an authorized positive
 control, missing and forged authority, changed subjects, revocation, replay,
-concurrent attempts and uncertain execution outcomes. Test results apply only
+concurrent attempts and uncertain execution outcomes. Evidence should also
+cover a different caller presenting a genuine identity-bound grant and a child
+attempting dispatch after its parent is revoked. Test results apply only
 to the tested consumer, configuration and cases. The ledger cannot establish
 that every consumer uses the boundary or that a vendor host enforces it.
