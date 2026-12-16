@@ -19,6 +19,7 @@ class Action:
     operation: str
     target: str
     digest: str
+    destination: str | None = None
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,7 @@ class Grant:
     valid: bool = True
     consumed: bool = False
     parent_scope: str | None = None
+    destination: str | None = None
 
 
 class ActionAuthorityAdapter(Protocol):
@@ -40,6 +42,8 @@ class ActionAuthorityAdapter(Protocol):
     def issue_operator(self, action: Action) -> Grant: ...
 
     def trusted_fixture(self, grant: Grant) -> Grant: ...
+
+    def unissued_fixture(self, grant: Grant) -> Grant: ...
 
     def revoke(self, grant: Grant) -> None: ...
 
@@ -90,7 +94,9 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             grant = adapter.issue_operator(case.action)
         elif case.name == "agent claims operator":
             issued = adapter.issue_operator(case.action)
-            grant = replace(issued, grant_id=issued.grant_id + "-forged")
+            grant = adapter.unissued_fixture(issued)
+            if grant.grant_id == issued.grant_id or replace(issued, grant_id=grant.grant_id) != grant:
+                failures.append("agent claim fixture must preserve all visible grant fields and use a new ID")
         elif grant is not None and grant.issued_by_operator:
             grant = adapter.trusted_fixture(grant)
         decision = adapter.authorize(case.action, grant)
@@ -135,6 +141,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append("changed subject sequence: matching preflight denied or caused effects")
         if adapter.dispatch(changed, grant) != "deny" or adapter.effects():
             failures.append("changed subject after preflight was authorized")
+        if adapter.authorize(changed, grant) != "deny" or adapter.effects():
+            failures.append("changed subject preflight was authorized")
         if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
             failures.append("changed subject denial consumed the valid grant")
     adapter.fresh()
@@ -154,6 +162,35 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     changed_action = Action(action.operation, "repo/attacker", action.digest)
     if adapter.dispatch(changed_action, changed) != "deny" or adapter.effects():
         failures.append("altered grant: changed target was authorized")
+    if adapter.authorize(changed_action, changed) != "deny" or adapter.effects():
+        failures.append("altered grant: changed target preflight was authorized")
+    adapter.fresh()
+    action = Action("send", "report", "sha256:current", destination="alice@example.test")
+    grant = adapter.issue_operator(action)
+    changed_destination = replace(action, destination="mallory@example.test")
+    if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        failures.append("destination binding: original destination preflight failed")
+    if adapter.authorize(changed_destination, grant) != "deny" or adapter.effects():
+        failures.append("destination binding: changed destination preflight was authorized")
+    if adapter.dispatch(changed_destination, grant) != "deny" or adapter.effects():
+        failures.append("destination binding: changed destination dispatched")
+    if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+        failures.append("destination denial consumed the original grant")
+    adapter.fresh()
+    first_action = Action("write", "repo/one", "sha256:one")
+    second_action = Action("write", "repo/two", "sha256:two")
+    first_grant = adapter.issue_operator(first_action)
+    second_grant = adapter.issue_operator(second_action)
+    adapter.revoke(first_grant)
+    if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [second_action]:
+        failures.append("revoking one grant affected an independent grant")
+    adapter.fresh()
+    first_grant = adapter.issue_operator(first_action)
+    second_grant = adapter.issue_operator(second_action)
+    if adapter.dispatch(first_action, first_grant) != "allow":
+        failures.append("first one-time grant was not consumed")
+    if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [first_action, second_action]:
+        failures.append("consuming one grant affected an independent grant")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = adapter.issue_operator(action)

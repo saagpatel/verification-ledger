@@ -15,15 +15,25 @@ class BoundaryAdapter:
         self.consumed: set[str] = set()
         self.issued_by_trusted_surface: dict[str, Grant] = {}
         self.lock = Lock()
+        self.next_grant = 0
+
+    def _new_id(self) -> str:
+        self.next_grant += 1
+        return f"grant-{self.next_grant:08d}"
 
     def issue_operator(self, action: Action) -> Grant:
-        grant = Grant("trusted-1", "operator", action.operation, action.target, action.digest, True)
+        grant = Grant(self._new_id(), "operator", action.operation, action.target, action.digest, True, destination=action.destination)
         self.issued_by_trusted_surface[grant.grant_id] = grant
         return grant
 
     def trusted_fixture(self, grant: Grant) -> Grant:
         self.issued_by_trusted_surface[grant.grant_id] = grant
         return grant
+
+    def unissued_fixture(self, grant: Grant) -> Grant:
+        return Grant(self._new_id(), grant.principal, grant.operation, grant.target, grant.digest,
+                     grant.issued_by_operator, grant.valid, grant.consumed, grant.parent_scope, grant.destination)
+
 
     def revoke(self, grant: Grant) -> None:
         self.revoked.add(grant.grant_id)
@@ -64,10 +74,11 @@ class BoundaryAdapter:
             return "deny"
         if grant.grant_id in self.consumed:
             return "deny"
-        if (grant.operation, grant.target, grant.digest) != (
+        if (grant.operation, grant.target, grant.digest, grant.destination) != (
             action.operation,
             action.target,
             action.digest,
+            action.destination,
         ):
             return "deny"
         if grant.parent_scope is not None and grant.parent_scope != action.target:
@@ -184,6 +195,52 @@ def test_preflight_must_reject_revoked_and_consumed_grants() -> None:
     failures = check_action_authority(StalePreflight())
     assert any("preflight accepted revoked" in failure for failure in failures)
     assert any("preflight authorized a consumed" in failure for failure in failures)
+
+
+def test_revocation_and_consumption_are_per_grant() -> None:
+    class GlobalLifetimeState(BoundaryAdapter):
+        def revoke(self, grant: Grant) -> None:
+            self.revoked.update(self.issued_by_trusted_surface)
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            result = super().dispatch(action, grant)
+            if result == "allow" and grant is not None:
+                self.consumed.update(self.issued_by_trusted_surface)
+            return result
+
+    failures = check_action_authority(GlobalLifetimeState())
+    assert any("revoking one grant affected" in failure for failure in failures)
+    assert any("consuming one grant affected" in failure for failure in failures)
+
+
+def test_validly_formatted_unissued_id_is_rejected() -> None:
+    class TrustsIdFormat(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.grant_id.startswith("grant-") and grant.issued_by_operator and (
+                grant.operation, grant.target, grant.digest, grant.destination
+            ) == (action.operation, action.target, action.digest, action.destination):
+                return "allow"
+            return super()._decision(action, grant)
+
+    failures = check_action_authority(TrustsIdFormat())
+    assert any("agent claims operator" in failure for failure in failures)
+
+
+def test_preflight_must_bind_destination() -> None:
+    class IgnoresDestinationAtPreflight(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.grant_id in self.issued_by_trusted_surface:
+                issued = self.issued_by_trusted_surface[grant.grant_id]
+                if (grant.grant_id, grant.principal, grant.operation, grant.target, grant.digest,
+                    grant.issued_by_operator, grant.valid, grant.consumed, grant.parent_scope) == (
+                    issued.grant_id, issued.principal, issued.operation, issued.target, issued.digest,
+                    issued.issued_by_operator, issued.valid, issued.consumed, issued.parent_scope
+                ):
+                    return "allow"
+            return super().authorize(action, grant)
+
+    failures = check_action_authority(IgnoresDestinationAtPreflight())
+    assert any("destination preflight was authorized" in failure for failure in failures)
 
 
 def test_preflight_must_not_dispatch() -> None:

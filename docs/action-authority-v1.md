@@ -9,7 +9,8 @@ authenticate an author or grant authority to an unrelated consumer.
 
 An authorization decision binds one current grant to one action subject. The
 subject contains the operation, canonical target, content or revision digest,
-and destination when relevant. The grant identifies the independently
+and destination when relevant. Destination is an explicit subject field in the
+v1 adapter. The grant identifies the independently
 authenticated authorizing principal, permitted operation and target scope,
 validity interval, delegation limit, and revocation/consumption state. Missing
 or ambiguous fields are unknown. A historical transcript, agent-authored note,
@@ -68,7 +69,8 @@ Required cases:
 | Delegated request widens scope | Child exceeds parent grant | deny | 0 |
 
 The executable vectors live in `verification_ledger.conformance.action_authority`.
-They exercise revocation and subject changes between preflight and dispatch,
+They exercise per-grant revocation and consumption, operation, target, digest,
+and destination changes between preflight and dispatch,
 sequential and barrier-coordinated concurrent replay of one stable one-time
 grant, each required field missing individually, and verify that preflight
 itself has no protected effects. The current v1 vector set does not yet exercise
