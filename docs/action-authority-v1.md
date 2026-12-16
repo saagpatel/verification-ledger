@@ -12,7 +12,10 @@ requesting the action. A trusted issuance mechanism MUST establish the grant
 and its scope. Before issuance it MUST verify from trusted policy that the
 authenticated principal may confer the requested operation and scope, including
 the target's tenant or ownership boundary. Authentication alone does not confer
-that right. A transcript, agent-authored note, tool response, simulated
+that right. The issuer MUST also verify trusted evidence that the principal,
+or a standing policy acting on its behalf, authorized the specific root holder
+and grant terms. Being within the principal's authority does not establish that
+the principal approved this grant. A transcript, agent-authored note, tool response, simulated
 policy decision, or caller-supplied parent reference MUST NOT mint authority.
 Historical evidence can inform a decision to issue a new grant; it cannot
 renew a grant automatically.
@@ -107,7 +110,9 @@ cover a different caller presenting a genuine identity-bound grant and a child
 attempting dispatch after its parent is revoked, plus a successful preflight
 followed by successful dispatch of a one-use grant. Evidence should reject a
 principal requesting authority outside its scope and an unauthorized caller
-requesting a child for itself using a genuine parent. Test results apply only
+requesting a child for itself using a genuine parent. When a principal may
+authorize destinations A and B but approved only A for this grant, evidence
+should reject issuance for B. Test results apply only
 to the tested consumer, configuration and cases. Evidence should reject a
 delegate presenting a broader parent for an out-of-scope target without consuming
 uses, and a changed argument with operation, target and starting revision held
