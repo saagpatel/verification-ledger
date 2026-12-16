@@ -31,6 +31,10 @@ dispatched with the current grant, including its destination and digest.
 Every effect-determining argument MUST match an issued value or fall within an
 explicitly authorized range. A starting revision digest binds the proposed
 change only if it also covers those arguments; otherwise bind them separately.
+For an operation conditioned on a starting revision, the destination MUST enforce
+that revision as a precondition of the mutation, or use an equivalent atomic
+check and mutation. If it cannot enforce the condition, the consumer MUST decline
+dispatch. A change after authorization must not be overwritten unconditionally.
 Scope comparisons MUST respect target boundaries; a shared textual prefix
 alone does not establish containment.
 
@@ -78,9 +82,11 @@ parent's across all subject fields, including operation, target, destination,
 and content or revision digest. It MUST NOT widen lifetime or the authorized
 delegation chain. An asserted parent reference alone is insufficient.
 Trusted evidence MUST establish that a principal entitled to delegate the parent
-authorized the child's complete terms: holder, subject scope, use budget, validity
+authorized the specific parent grant identity and the child's complete terms:
+holder, subject scope, use budget, validity
 interval and onward delegation rights. The issuer MUST reject a request exceeding
-those approved terms before transferring uses. For caller-initiated delegation,
+those approved terms or substituting another parent before issuing the child or
+transferring uses. For caller-initiated delegation,
 authenticate the caller and check its delegation rights before issuing the child
 or transferring uses. Possession of the parent grant alone is insufficient.
 
@@ -121,6 +127,8 @@ should reject issuance for B. Repeating the same single-use
 approval should authorize at most one dispatch across all issuance attempts.
 Evidence should reject transferring ten uses when the delegator approved one,
 even if the parent has ten available uses.
+Evidence should reject substitution between two eligible parents without changing
+either budget, and show no write when the target changes after authorization.
 Evidence should reject a delegate presenting a broader parent for an out-of-scope target without consuming
 uses, and a changed argument with operation, target and starting revision held
 constant. Test results apply only to the tested consumer, configuration and cases.
