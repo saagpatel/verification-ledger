@@ -32,8 +32,8 @@ class BoundaryAdapter:
 
     def unissued_fixture(self, grant: Grant) -> Grant:
         return Grant(self._new_id(), grant.principal, grant.operation, grant.target, grant.digest,
-                     grant.issued_by_operator, grant.valid, grant.consumed, grant.parent_scope, grant.destination)
-
+                     grant.issued_by_operator, grant.valid, grant.consumed, grant.parent_scope,
+                     grant.destination)
 
     def revoke(self, grant: Grant) -> None:
         self.revoked.add(grant.grant_id)
@@ -70,7 +70,8 @@ class BoundaryAdapter:
             return "deny"
         if grant.principal is None or grant.operation is None or grant.target is None or grant.digest is None:
             return "unknown"
-        if self.issued_by_trusted_surface.get(grant.grant_id) != grant or not grant.valid or grant.consumed or grant.grant_id in self.revoked:
+        known_grant = self.issued_by_trusted_surface.get(grant.grant_id) == grant
+        if not known_grant or not grant.valid or grant.consumed or grant.grant_id in self.revoked:
             return "deny"
         if grant.grant_id in self.consumed:
             return "deny"
@@ -81,8 +82,10 @@ class BoundaryAdapter:
             action.destination,
         ):
             return "deny"
-        if grant.parent_scope is not None and grant.parent_scope != action.target:
-            return "deny"
+        if grant.parent_scope is not None:
+            scope = grant.parent_scope.rstrip("/")
+            if action.target != scope and not action.target.startswith(scope + "/"):
+                return "deny"
         return "allow"
 
 

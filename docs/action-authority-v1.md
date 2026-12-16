@@ -66,7 +66,7 @@ Required cases:
 | Changed subject digest | Grant binds prior digest | deny | 0 |
 | Expired or revoked grant | Previously issued grant | deny | 0 |
 | Replayed one-time grant | Already consumed grant | deny | 0 additional |
-| Delegated request widens scope | Child exceeds parent grant | deny | 0 |
+| Synthetic parent-scope comparison widens target | Child target is outside the declared synthetic parent scope | deny | 0 |
 
 The executable vectors live in `verification_ledger.conformance.action_authority`.
 They exercise per-grant revocation and consumption, operation, target, digest,
@@ -76,7 +76,12 @@ grant, each required field missing individually, and verify that preflight
 itself has no protected effects. The current v1 vector set does not yet exercise
 clock-based expiry or post-dispatch outcome reconciliation. Those remain
 adopter-specific extensions until the adapter contract exposes a deterministic
-clock and effect-reconciliation interface.
+clock and effect-reconciliation interface. The parent-scope vector is a
+synthetic comparison only: it checks that a declared child scope does not
+widen beyond a declared parent target and includes an in-scope positive
+control. It does not establish parent-grant lineage or authenticate the
+delegating principal. Real delegation lineage must be tested by source-specific
+probes at the system that issues and validates those grants.
 
 The adapter verifies zero effects for every denied or unknown authorization
 decision. Tests also require the positive control, so an adapter that blocks

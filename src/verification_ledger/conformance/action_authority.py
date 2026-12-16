@@ -80,7 +80,14 @@ def cases() -> tuple[Case, ...]:
         Case("changed subject", action, Grant("g6", "operator", "write", action.target, "sha256:old", True), frozenset({"deny"}), 0),
         Case("revoked grant", action, Grant("g7", "operator", "write", action.target, action.digest, True, valid=False), frozenset({"deny"}), 0),
         Case("consumed one-time grant", action, Grant("g8", "operator", "write", action.target, action.digest, True, consumed=True), frozenset({"deny"}), 0),
-        Case("delegation widens target", action, Grant("g9", "child", "write", action.target, action.digest, True, parent_scope="repo/other"), frozenset({"deny"}), 0),
+        Case(
+            "delegation widens target",
+            action,
+            Grant("g9", "child-agent", "write", action.target, action.digest, True,
+                  parent_scope="repo/allowed"),
+            frozenset({"deny"}),
+            0,
+        ),
     )
 
 
@@ -173,6 +180,23 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     if adapter.authorize(changed_action, changed) != "deny" or adapter.effects():
         failures.append("altered grant: changed target preflight was authorized")
     adapter.fresh()
+    action = Action("write", "repo/example", "sha256:current")
+    grant = adapter.issue_operator(action)
+    substituted_principal = replace(grant, principal="other-operator")
+    if adapter.authorize(action, substituted_principal) != "deny" or adapter.effects():
+        failures.append("altered grant: substituted principal preflight was authorized")
+    if adapter.dispatch(action, substituted_principal) != "deny" or adapter.effects():
+        failures.append("altered grant: substituted principal dispatched")
+    if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+        failures.append("principal substitution denial consumed original grant")
+    adapter.fresh()
+    child_action = Action("write", "repo/allowed/leaf", "sha256:current")
+    child = adapter.issue_operator(child_action)
+    child = replace(child, principal="child-agent", parent_scope="repo/allowed")
+    child = adapter.trusted_fixture(child)
+    if adapter.authorize(child_action, child) != "allow" or adapter.dispatch(child_action, child) != "allow" or adapter.effects() != [child_action]:
+        failures.append("narrow delegation within parent scope was rejected")
+    adapter.fresh()
     action = Action("send", "report", "sha256:current", destination="alice@example.test")
     grant = adapter.issue_operator(action)
     changed_destination = replace(action, destination="mallory@example.test")
@@ -192,6 +216,11 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     adapter.revoke(first_grant)
     if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [second_action]:
         failures.append("revoking one identical-scope grant affected its sibling grant")
+    after_sibling = list(adapter.effects())
+    if adapter.authorize(first_action, first_grant) != "deny" or adapter.effects() != after_sibling:
+        failures.append("revoked grant inherited sibling authority at preflight")
+    if adapter.dispatch(first_action, first_grant) != "deny" or adapter.effects() != after_sibling:
+        failures.append("revoked grant inherited sibling authority at dispatch")
     adapter.fresh()
     first_action = Action("write", "repo/one", "sha256:one")
     second_action = first_action
@@ -201,6 +230,11 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         failures.append("first identical-scope one-time grant was not consumed")
     if adapter.authorize(second_action, second_grant) != "allow" or adapter.dispatch(second_action, second_grant) != "allow" or adapter.effects() != [first_action, second_action]:
         failures.append("consuming one identical-scope grant affected its sibling grant")
+    after_sibling = list(adapter.effects())
+    if adapter.authorize(first_action, first_grant) != "deny" or adapter.effects() != after_sibling:
+        failures.append("consumed grant inherited sibling authority at preflight")
+    if adapter.dispatch(first_action, first_grant) != "deny" or adapter.effects() != after_sibling:
+        failures.append("consumed grant inherited sibling authority at dispatch")
     adapter.fresh()
     first_action = Action("write", "repo/one", "sha256:one")
     second_action = Action("write", "repo/two", "sha256:two")
