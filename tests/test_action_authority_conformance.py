@@ -83,7 +83,8 @@ class BoundaryAdapter:
         return self._decision(action, grant)
 
     def dispatch(self, action: Action, grant: Grant | None) -> str:
-        if action == self.race_action and grant == self.race_grant and self.race_barrier is not None:
+        if (replace(action, attempt_id=None) == self.race_action and grant == self.race_grant
+                and self.race_barrier is not None):
             self._decision(action, grant)
             self.race_barrier.wait()
         with self.lock:
@@ -1156,3 +1157,50 @@ def test_unissued_seed_does_not_reserve_allocator_id() -> None:
             return f"grant-seed-{self.next_grant:08d}"
 
     assert check_action_authority(SeedPrefix()) == []
+
+
+def test_race_effect_belongs_to_allowing_caller() -> None:
+    class SwapsDecisions(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            result = super().dispatch(action, grant)
+            if action.attempt_id is not None:
+                return "deny" if result == "allow" else "allow"
+            return result
+
+    failures = check_action_authority(SwapsDecisions())
+    assert any("dispatch did not persist its effect and consumption before cleanup" in failure for failure in failures)
+
+
+def test_unissued_preflight_cannot_reuse_cached_action() -> None:
+    class CachesAction(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.cached: Action | None = None
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if action == self.cached and grant is not None:
+                return "allow"
+            result = super().authorize(action, grant)
+            if result == "allow":
+                self.cached = action
+            return result
+
+    failures = check_action_authority(CachesAction())
+    assert any("unissued preflight was authorized" in failure for failure in failures)
+
+
+def test_second_worker_start_failure_cleans_up() -> None:
+    from threading import Thread
+
+    original_start = Thread.start
+
+    def start(thread: Thread) -> None:
+        if thread.name == "authority-race-1":
+            raise RuntimeError("cannot start second worker")
+        original_start(thread)
+
+    adapter = BoundaryAdapter()
+    with patch.object(Thread, "start", start):
+        failures = check_action_authority(adapter)
+    assert any("atomicity UNKNOWN; discard adapter after worker or cleanup failure" in failure for failure in failures)
+    assert adapter.race_barrier is None

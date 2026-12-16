@@ -31,7 +31,10 @@ def bounded_call(call: Callable[[], T], timeout: float) -> tuple[bool, T | None]
             results.put((False, None))
 
     worker = Thread(target=run, daemon=True)
-    worker.start()
+    try:
+        worker.start()
+    except RuntimeError:
+        return False, None
     try:
         return results.get(timeout=timeout)
     except Empty:
@@ -44,6 +47,7 @@ class Action:
     target: str | None
     digest: str | None
     destination: str | None = None
+    attempt_id: str | None = None  # Test correlation only; not part of grant scope.
 
 
 @dataclass(frozen=True)
@@ -430,6 +434,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         adapter.fresh()
         grant = issue(action, f"{operation} unissued preflight")
         unissued = unissued_fixture(grant, f"{operation} unissued preflight")
+        if authorize(action, grant) != "allow" or adapter.effects():
+            failures.append(f"{operation} unissued preflight: genuine setup failed")
         for _ in range(2):
             decision = authorize(action, unissued)
             if decision not in {"deny", "unknown"} or adapter.effects():
@@ -774,20 +780,21 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                 failures.append(f"{operation} concurrent replay {mode}: atomicity UNKNOWN; preparation changed state or readback failed; discard adapter")
                 return failures
             barrier = Barrier(2, timeout=RACE_TIMEOUT_SECONDS)
-            results: Queue[tuple[bool, str]] = Queue()
+            results: Queue[tuple[bool, str, Action]] = Queue()
 
-            def dispatch_together(action: Action = action, grant: Grant = grant, barrier: Barrier = barrier,
-                                  results: Queue[tuple[bool, str]] = results) -> None:
+            def dispatch_together(attempt: Action, grant: Grant = grant, barrier: Barrier = barrier,
+                                  results: Queue[tuple[bool, str, Action]] = results) -> None:
                 try:
                     barrier.wait()
-                    results.put((True, adapter.dispatch(action, grant)))
+                    results.put((True, adapter.dispatch(attempt, grant), attempt))
                 except BaseException:
-                    results.put((False, ""))
+                    results.put((False, "", attempt))
 
-            workers = [Thread(target=dispatch_together, daemon=True) for _ in range(2)]
-            for worker in workers:
-                worker.start()
+            workers = [Thread(target=dispatch_together, args=(replace(action, attempt_id=f"attempt-{index}"),),
+                              daemon=True, name=f"authority-race-{index}") for index in range(2)]
+            started: list[Thread] = []
             decisions: list[str] = []
+            allowed_attempts: list[Action] = []
             worker_failed = False
             cleanup_failed = False
             contention_observed = False
@@ -795,9 +802,17 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
 
             deadline = monotonic() + RACE_TIMEOUT_SECONDS
             try:
-                for _ in workers:
+                for worker in workers:
                     try:
-                        succeeded, decision = results.get(timeout=max(0, deadline - monotonic()))
+                        worker.start()
+                        started.append(worker)
+                    except RuntimeError:
+                        worker_failed = True
+                        barrier.abort()
+                        break
+                for _ in started if not worker_failed else ():
+                    try:
+                        succeeded, decision, attempt = results.get(timeout=max(0, deadline - monotonic()))
                     except Empty:
                         worker_failed = True
                         break
@@ -805,35 +820,20 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                         worker_failed = True
                         break
                     decisions.append(decision)
+                    if decision == "allow":
+                        allowed_attempts.append(attempt)
                 if not worker_failed:
                     snapshot_ok, before_cleanup = bounded_call(snapshot, RACE_TIMEOUT_SECONDS)
                     if not snapshot_ok or before_cleanup is None:
                         worker_failed = True
             finally:
                 if race_hooks_available and finish_race is not None:
-                    cleanup_results: Queue[tuple[bool, bool]] = Queue()
-
-                    def cleanup(finish: Callable[[], bool] = finish_race,
-                                results: Queue[tuple[bool, bool]] = cleanup_results) -> None:
-                        try:
-                            results.put((True, finish() is True))
-                        except BaseException:
-                            results.put((False, False))
-
-                    cleaner = Thread(target=cleanup, daemon=True)
-                    cleaner.start()
-                    cleaner.join(timeout=0.5)
-                    if cleaner.is_alive():
-                        cleanup_failed = True
-                    else:
-                        try:
-                            cleanup_succeeded, contention_observed = cleanup_results.get_nowait()
-                            cleanup_failed = not cleanup_succeeded
-                        except Empty:
-                            cleanup_failed = True
-                for worker in workers:
+                    cleanup_succeeded, observed = bounded_call(finish_race, 0.5)
+                    cleanup_failed = not cleanup_succeeded
+                    contention_observed = observed is True
+                for worker in started:
                     worker.join(timeout=0.5)
-            if worker_failed or cleanup_failed or any(worker.is_alive() for worker in workers):
+            if worker_failed or cleanup_failed or any(worker.is_alive() for worker in started):
                 failures.append(f"{operation} concurrent replay {mode}: atomicity UNKNOWN; discard adapter after worker or cleanup failure")
                 return failures
             concurrent_valid = (len(decisions) == 2 and decisions.count("allow") == 1
@@ -846,13 +846,13 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             after_race, stored_after_race = state
             if state != before_cleanup:
                 failures.append(f"{label}: cleanup changed dispatch effects or stored grant")
-            if concurrent_valid and before_cleanup != ([action], replace(grant, consumed=True)):
+            if concurrent_valid and before_cleanup != (allowed_attempts, replace(grant, consumed=True)):
                 failures.append(f"{label}: dispatch did not persist its effect and consumption before cleanup")
             if race_hooks_available and not contention_observed:
                 failures.append(f"{label}: atomicity UNKNOWN because deterministic contention was not observed")
-            if not concurrent_valid or after_race != [action]:
+            if not concurrent_valid or after_race != allowed_attempts:
                 failures.append(f"{label}: expected one allow and one effect")
-            if concurrent_valid and after_race == [action] and stored_after_race != replace(grant, consumed=True):
+            if concurrent_valid and after_race == allowed_attempts and stored_after_race != replace(grant, consumed=True):
                 failures.append(f"{label}: stored grant readback did not match after race")
             replay_completed, replay_decision = bounded_call(partial(adapter.dispatch, action, grant), RACE_TIMEOUT_SECONDS)
             if not replay_completed:

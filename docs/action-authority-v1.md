@@ -59,6 +59,12 @@ dimension. Workers and cleanup have bounded waits; on worker or cleanup
 failure the suite returns and the caller must discard the adapter. Hooks must
 release their own waits promptly. Finish must also safely cancel a partial or
 still running prepare, preventing it from arming new waits after cancellation.
+Concurrent attempts carry distinct test-only `attempt_id` values. The isolated
+sink must preserve each value with its effect so the suite can attribute the
+effect to the caller that received `allow`. This field is correlation metadata
+and does not change the authorized subject. Hooks and sink readbacks are trusted
+test instrumentation; the suite does not authenticate their implementation or
+establish production enforcement.
 The adapter supplies a synthetic trusted-issuance fixture
 through its out-of-band test hook. It also supplies an agent claim with the same
 visible authority fields and an asserted issuer label. That claim must fail
