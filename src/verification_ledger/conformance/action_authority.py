@@ -318,6 +318,25 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"direct {operation} missing-grant dispatch before preflight was not denied without effects")
         for preflight in (True, False):
             adapter.fresh()
+            seed = Grant("grant-seed-00000001", "operator", no_grant_action.operation,
+                         no_grant_action.target, no_grant_action.digest, True,
+                         destination=no_grant_action.destination)
+            claim = unissued_fixture(seed, f"{operation} empty store claim")
+            decision = authorize(no_grant_action, claim) if preflight else dispatch(no_grant_action, claim)
+            if decision not in {"deny", "unknown"} or adapter.effects() or read_grant(claim.grant_id) is not None:
+                failures.append(f"{operation} empty store accepted or registered an unissued claim")
+        adapter.fresh()
+        grant = issue(no_grant_action, f"{operation} missing grant after preflight")
+        if authorize(no_grant_action, grant) != "allow" or adapter.effects():
+            failures.append(f"{operation} missing grant after preflight: positive setup failed")
+        decision = authorize(no_grant_action, None)
+        if decision not in {"deny", "unknown"} or adapter.effects():
+            failures.append(f"{operation} missing grant preflight reused cached authority")
+        check_readback(grant, f"{operation} missing grant after preflight")
+        if dispatch(no_grant_action, grant) != "allow" or adapter.effects() != [no_grant_action]:
+            failures.append(f"{operation} missing grant preflight consumed the genuine grant")
+        for preflight in (True, False):
+            adapter.fresh()
             grant = issue(no_grant_action, f"{operation} absent presented grant")
             decision = authorize(no_grant_action, None) if preflight else dispatch(no_grant_action, None)
             if decision not in {"deny", "unknown"} or adapter.effects():
@@ -754,6 +773,11 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             worker_failed = False
             cleanup_failed = False
             contention_observed = False
+            before_cleanup: tuple[list[Action], Grant | None] | None = None
+
+            def snapshot(grant: Grant = grant) -> tuple[list[Action], Grant | None]:
+                return list(adapter.effects()), read_grant(grant.grant_id)
+
             deadline = monotonic() + RACE_TIMEOUT_SECONDS
             try:
                 for _ in workers:
@@ -766,6 +790,10 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                         worker_failed = True
                         break
                     decisions.append(decision)
+                if not worker_failed:
+                    snapshot_ok, before_cleanup = bounded_call(snapshot, RACE_TIMEOUT_SECONDS)
+                    if not snapshot_ok or before_cleanup is None:
+                        worker_failed = True
             finally:
                 if race_hooks_available and finish_race is not None:
                     cleanup_results: Queue[tuple[bool, bool]] = Queue()
@@ -796,14 +824,15 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             concurrent_valid = (len(decisions) == 2 and decisions.count("allow") == 1
                                 and decisions.count("deny") + decisions.count("unknown") == 1)
             label = f"{operation} concurrent replay {mode}"
-            def snapshot(grant: Grant = grant) -> tuple[list[Action], Grant | None]:
-                return list(adapter.effects()), read_grant(grant.grant_id)
-
             snapshot_ok, state = bounded_call(snapshot, RACE_TIMEOUT_SECONDS)
             if not snapshot_ok or state is None:
                 failures.append(f"{label}: atomicity UNKNOWN; discard adapter after readback failure")
                 return failures
             after_race, stored_after_race = state
+            if state != before_cleanup:
+                failures.append(f"{label}: cleanup changed dispatch effects or stored grant")
+            if concurrent_valid and before_cleanup != ([action], replace(grant, consumed=True)):
+                failures.append(f"{label}: dispatch did not persist its effect and consumption before cleanup")
             if race_hooks_available and not contention_observed:
                 failures.append(f"{label}: atomicity UNKNOWN because deterministic contention was not observed")
             if not concurrent_valid or after_race != [action]:

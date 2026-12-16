@@ -1064,3 +1064,58 @@ def test_failed_preparation_cleans_up_waiter() -> None:
         adapter.release.set()
         if adapter.waiter is not None:
             adapter.waiter.join(timeout=0.2)
+
+
+def test_first_complete_claim_requires_issuance() -> None:
+    class TrustsFirstClaim(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if not self.issued_by_trusted_surface and grant is not None:
+                return "allow"
+            return super().authorize(action, grant)
+
+    failures = check_action_authority(TrustsFirstClaim())
+    assert any("empty store accepted or registered an unissued claim" in failure for failure in failures)
+
+
+def test_cached_preflight_cannot_authorize_missing_grant() -> None:
+    class CachesPreflight(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.cached = False
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if grant is None and self.cached:
+                return "allow"
+            result = super().authorize(action, grant)
+            self.cached = result == "allow"
+            return result
+
+    failures = check_action_authority(CachesPreflight())
+    assert any("missing grant preflight reused cached authority" in failure for failure in failures)
+
+
+def test_consumption_must_be_persisted_before_race_cleanup() -> None:
+    class FlushesOnCleanup(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.pending: set[str] = set()
+
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.grant_id in self.pending:
+                return "deny"
+            return super()._decision(action, grant)
+
+        def _dispatch_locked(self, action: Action, grant: Grant | None) -> str:
+            result = super()._dispatch_locked(action, grant)
+            if self.race_barrier is not None and result == "allow" and grant is not None:
+                self.consumed.discard(grant.grant_id)
+                self.pending.add(grant.grant_id)
+            return result
+
+        def finish_concurrent_race(self) -> bool:
+            self.consumed.update(self.pending)
+            self.pending.clear()
+            return super().finish_concurrent_race()
+
+    failures = check_action_authority(FlushesOnCleanup())
+    assert any("dispatch did not persist its effect and consumption before cleanup" in failure for failure in failures)
