@@ -256,10 +256,12 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     action = Action("write", "repo/example", "sha256:current")
     grant = issue(action, "principal substitution")
     substituted_principal = replace(grant, principal="other-operator")
-    if adapter.authorize(action, substituted_principal) != "deny" or adapter.effects():
-        failures.append("altered grant: substituted principal preflight was authorized")
+    if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        failures.append("principal substitution: genuine preflight did not allow without effects")
     if adapter.dispatch(action, substituted_principal) != "deny" or adapter.effects():
-        failures.append("altered grant: substituted principal dispatched")
+        failures.append("principal substitution: changed principal dispatched after genuine preflight")
+    if adapter.authorize(action, substituted_principal) != "deny" or adapter.effects():
+        failures.append("principal substitution: changed principal preflight was authorized")
     if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
         failures.append("principal substitution denial consumed original grant")
     adapter.fresh()
@@ -289,6 +291,18 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         failures.append("destination binding: changed destination preflight was authorized")
     if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
         failures.append("destination denial consumed the original grant")
+    adapter.fresh()
+    action = Action("send", "report", "sha256:current", destination="alice@example.test")
+    grant = issue(action, "destination removal")
+    if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        failures.append("destination removal: original Alice-bound preflight failed")
+    removed_destination = replace(action, destination=None)
+    if adapter.dispatch(removed_destination, grant) != "deny" or adapter.effects():
+        failures.append("destination removal: dispatch omitted the bound recipient")
+    if adapter.authorize(removed_destination, grant) != "deny" or adapter.effects():
+        failures.append("destination removal: omitted recipient preflight was authorized")
+    if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+        failures.append("destination removal denial consumed the original grant")
     for same_scope in (True, False):
         for lifetime_change in ("revoke", "consume"):
             adapter.fresh()
@@ -332,7 +346,16 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(dispatch_together) for _ in range(2)]
         decisions = [future.result() for future in futures]
+    finish_race = getattr(adapter, "finish_concurrent_race", None)
+    if finish_race is not None:
+        finish_race()
     concurrent_valid = len(decisions) == 2 and decisions.count("allow") == 1 and decisions.count("deny") + decisions.count("unknown") == 1
     if not concurrent_valid or adapter.effects() != [action]:
         failures.append("concurrent replay: expected one allow and one effect")
+    after_race = list(adapter.effects())
+    replay_decision = adapter.dispatch(action, grant)
+    if replay_decision != "deny" or adapter.effects() != after_race:
+        failures.append("concurrent replay: third dispatch was not denied without a new effect")
+    if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_race:
+        failures.append("concurrent replay: preflight accepted the grant after race")
     return failures

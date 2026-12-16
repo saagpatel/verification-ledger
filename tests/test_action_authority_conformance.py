@@ -160,12 +160,19 @@ def test_unguarded_dispatcher_fails_for_denied_cases() -> None:
 
 def test_concurrent_non_atomic_consume_fails_conformance() -> None:
     class NonAtomicConsume(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.race_barrier: Barrier | None = None
+
         def prepare_concurrent_race(self) -> None:
             self.race_barrier = Barrier(2)
 
+        def finish_concurrent_race(self) -> None:
+            self.race_barrier = None
+
         def dispatch(self, action: Action, grant: Grant | None) -> str:
             decision = self._decision(action, grant)
-            if hasattr(self, "race_barrier"):
+            if self.race_barrier is not None:
                 self.race_barrier.wait()
             if decision == "allow":
                 self.seen.append(action)
@@ -251,6 +258,7 @@ def test_preflight_must_bind_destination() -> None:
 
     failures = check_action_authority(IgnoresDestinationAtPreflight())
     assert any("destination preflight was authorized" in failure for failure in failures)
+    assert any("destination removal: omitted recipient preflight was authorized" in failure for failure in failures)
 
 
 def test_cached_allow_cannot_authorize_a_changed_subject() -> None:
@@ -269,6 +277,7 @@ def test_cached_allow_cannot_authorize_a_changed_subject() -> None:
     failures = check_action_authority(CachedAllow())
     assert any("destination drift" in failure for failure in failures)
     assert any("target drift" in failure for failure in failures)
+    assert any("principal substitution" in failure for failure in failures)
 
 
 def test_preflight_must_not_dispatch() -> None:
