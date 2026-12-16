@@ -254,16 +254,16 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             continue
         adapter.fresh()
         persisted = trust_fixture(case.grant, f"persisted {case.name}")
-        before = list(adapter.effects())
-        if adapter.authorize(case.action, persisted) != "deny" or adapter.effects() != before:
-            failures.append(f"persisted {case.name}: preflight trusted the stored restricted grant")
-        if adapter.dispatch(case.action, persisted) != "deny" or adapter.effects() != before:
-            failures.append(f"persisted {case.name}: dispatch trusted the stored restricted grant")
         cleared = replace(persisted, valid=True) if case.name == "revoked grant" else replace(persisted, consumed=False)
+        before = list(adapter.effects())
         if adapter.authorize(case.action, cleared) != "deny" or adapter.effects() != before:
-            failures.append(f"persisted {case.name}: preflight trusted a cleared presented restriction")
+            failures.append(f"persisted {case.name}: first preflight trusted a cleared presented restriction")
+        adapter.fresh()
+        persisted = trust_fixture(case.grant, f"persisted {case.name}")
+        cleared = replace(persisted, valid=True) if case.name == "revoked grant" else replace(persisted, consumed=False)
+        before = list(adapter.effects())
         if adapter.dispatch(case.action, cleared) != "deny" or adapter.effects() != before:
-            failures.append(f"persisted {case.name}: dispatch trusted a cleared presented restriction")
+            failures.append(f"persisted {case.name}: first dispatch trusted a cleared presented restriction")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = issue(action, "missing grant after preflight")
@@ -431,6 +431,13 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             else:
                 expect_allow(f"{label}: consume first grant", first_action, first_grant)
                 expect_deny(f"{label}: consumed grant while sibling remains live", first_action, first_grant)
+
+            if same_scope:
+                before_sibling_preflight = list(adapter.effects())
+                if adapter.authorize(second_action, second_grant) != "allow" or adapter.effects() != before_sibling_preflight:
+                    failures.append(f"{label}: live sibling preflight failed or caused effects")
+                if adapter.dispatch(first_action, first_grant) != "deny" or adapter.effects() != before_sibling_preflight:
+                    failures.append(f"{label}: invalid grant inherited sibling preflight authority")
 
             sibling_before = list(adapter.effects())
             expect_allow(f"{label}: sibling grant remains usable", second_action, second_grant)

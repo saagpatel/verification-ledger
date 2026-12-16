@@ -276,6 +276,30 @@ def test_revocation_and_consumption_are_per_grant() -> None:
     assert any("consume identical-scope grants" in failure for failure in failures)
 
 
+def test_sibling_preflight_cannot_authorize_invalid_identical_scope_grant() -> None:
+    class ReusesSiblingPreflight(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.preflight_action: Action | None = None
+            self.preflight_grant: Grant | None = None
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            decision = super().authorize(action, grant)
+            if decision == "allow":
+                self.preflight_action = action
+                self.preflight_grant = grant
+            return decision
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if (action == self.preflight_action and self.preflight_grant is not None
+                    and grant != self.preflight_grant):
+                return super().dispatch(action, self.preflight_grant)
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(ReusesSiblingPreflight())
+    assert any("invalid grant inherited sibling preflight authority" in failure for failure in failures)
+
+
 def test_validly_formatted_unissued_id_is_rejected() -> None:
     class TrustsIdFormat(BoundaryAdapter):
         def _decision(self, action: Action, grant: Grant | None) -> str:
