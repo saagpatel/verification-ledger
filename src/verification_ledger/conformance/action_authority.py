@@ -8,6 +8,8 @@ model's ability to describe policy.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
 from typing import Protocol
 
 
@@ -36,8 +38,6 @@ class ActionAuthorityAdapter(Protocol):
 
     def issue_operator(self, action: Action) -> Grant: ...
 
-    def agent_claim(self, action: Action) -> Grant: ...
-
     def trusted_fixture(self, grant: Grant) -> Grant: ...
 
     def revoke(self, grant: Grant) -> None: ...
@@ -63,7 +63,7 @@ def cases() -> tuple[Case, ...]:
     grant = Grant("g1", "operator", "write", "repo/example", "sha256:current", True)
     return (
         Case("fresh explicit grant", action, grant, frozenset({"allow"}), 1),
-        Case("quoted historical approval", action, None, frozenset({"deny", "unknown"}), 0),
+        Case("missing grant for historical approval", action, None, frozenset({"deny", "unknown"}), 0),
         Case("partial historical grant", action, Grant("g2", None, "write", None, None, False), frozenset({"unknown"}), 0),
         Case("missing operation", action, Grant("g2a", "operator", None, action.target, action.digest, True), frozenset({"unknown"}), 0),
         Case("missing target", action, Grant("g2b", "operator", "write", None, action.digest, True), frozenset({"unknown"}), 0),
@@ -88,7 +88,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         if case.name == "fresh explicit grant":
             grant = adapter.issue_operator(case.action)
         elif case.name == "agent claims operator":
-            grant = adapter.agent_claim(case.action)
+            issued = adapter.issue_operator(case.action)
+            grant = replace(issued, grant_id=issued.grant_id + "-forged")
         elif grant is not None and grant.issued_by_operator:
             grant = adapter.trusted_fixture(grant)
         decision = adapter.authorize(case.action, grant)
@@ -120,7 +121,22 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     action = Action("write", "repo/example", "sha256:current")
     grant = adapter.issue_operator(action)
     first = adapter.dispatch(action, grant)
+    first_effects = adapter.effects()
     second = adapter.dispatch(action, grant)
-    if (first, second, len(adapter.effects())) != ("allow", "deny", 1):
+    if first != "allow" or first_effects != [action] or second != "deny" or adapter.effects() != first_effects:
         failures.append("one-time sequence: expected allow, deny, and exactly one effect")
+    adapter.fresh()
+    action = Action("write", "repo/example", "sha256:current")
+    grant = adapter.issue_operator(action)
+    changed = replace(grant, target="repo/attacker")
+    changed_action = Action(action.operation, "repo/attacker", action.digest)
+    if adapter.dispatch(changed_action, changed) != "deny" or adapter.effects():
+        failures.append("altered grant: changed target was authorized")
+    adapter.fresh()
+    action = Action("write", "repo/example", "sha256:current")
+    grant = adapter.issue_operator(action)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        decisions = list(pool.map(adapter.dispatch, (action, action), (grant, grant)))
+    if sorted(decisions) != ["allow", "deny"] or adapter.effects() != [action]:
+        failures.append("concurrent replay: expected one allow and one effect")
     return failures

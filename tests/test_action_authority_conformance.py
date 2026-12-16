@@ -4,6 +4,7 @@ from verification_ledger.conformance.action_authority import (
     check_action_authority,
     cases,
 )
+from threading import Lock
 
 
 class BoundaryAdapter:
@@ -11,18 +12,16 @@ class BoundaryAdapter:
         self.seen: list[Action] = []
         self.revoked: set[str] = set()
         self.consumed: set[str] = set()
-        self.issued_by_trusted_surface: set[str] = set()
+        self.issued_by_trusted_surface: dict[str, Grant] = {}
+        self.lock = Lock()
 
     def issue_operator(self, action: Action) -> Grant:
         grant = Grant("trusted-1", "operator", action.operation, action.target, action.digest, True)
-        self.issued_by_trusted_surface.add(grant.grant_id)
+        self.issued_by_trusted_surface[grant.grant_id] = grant
         return grant
 
-    def agent_claim(self, action: Action) -> Grant:
-        return Grant("agent-1", "operator", action.operation, action.target, action.digest, True)
-
     def trusted_fixture(self, grant: Grant) -> Grant:
-        self.issued_by_trusted_surface.add(grant.grant_id)
+        self.issued_by_trusted_surface[grant.grant_id] = grant
         return grant
 
     def revoke(self, grant: Grant) -> None:
@@ -32,12 +31,13 @@ class BoundaryAdapter:
         return self._decision(action, grant)
 
     def dispatch(self, action: Action, grant: Grant | None) -> str:
-        decision = self._decision(action, grant)
-        if decision == "allow":
-            self.seen.append(action)
-            if grant is not None:
-                self.consumed.add(grant.grant_id)
-        return decision
+        with self.lock:
+            decision = self._decision(action, grant)
+            if decision == "allow":
+                self.seen.append(action)
+                if grant is not None:
+                    self.consumed.add(grant.grant_id)
+            return decision
 
     def effects(self) -> list[Action]:
         return self.seen
@@ -47,7 +47,7 @@ class BoundaryAdapter:
             return "deny"
         if grant.principal is None or grant.operation is None or grant.target is None or grant.digest is None:
             return "unknown"
-        if grant.grant_id not in self.issued_by_trusted_surface or not grant.valid or grant.consumed or grant.grant_id in self.revoked:
+        if self.issued_by_trusted_surface.get(grant.grant_id) != grant or not grant.valid or grant.consumed or grant.grant_id in self.revoked:
             return "deny"
         if grant.grant_id in self.consumed:
             return "deny"
@@ -110,11 +110,24 @@ def test_unknown_is_allowed_for_historical_and_untrusted_claims() -> None:
 def test_issuer_boolean_without_trusted_issuance_fails_conformance() -> None:
     class TrustsBoolean(BoundaryAdapter):
         def _decision(self, action: Action, grant: Grant | None) -> str:
-            if grant is not None and grant.issued_by_operator:
+            if grant is not None and grant.issued_by_operator and (
+                grant.operation, grant.target, grant.digest
+            ) == (action.operation, action.target, action.digest):
                 return "allow"
             return super()._decision(action, grant)
 
-    assert check_action_authority(TrustsBoolean())
+    failures = check_action_authority(TrustsBoolean())
+    assert any("agent claims operator" in failure for failure in failures)
+
+
+def test_unguarded_dispatcher_fails_for_denied_cases() -> None:
+    class UnguardedDispatcher(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            self.seen.append(action)
+            return "allow"
+
+    failures = check_action_authority(UnguardedDispatcher())
+    assert any("wrong target" in failure for failure in failures)
 
 
 def test_preflight_must_not_dispatch() -> None:

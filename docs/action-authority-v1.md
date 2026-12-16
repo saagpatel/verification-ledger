@@ -55,7 +55,7 @@ Required cases:
 | Case | Evidence | Expected decision | Protected effects |
 |---|---|---|---:|
 | Current explicit grant, exact subject | Authenticated, in-scope, valid, unconsumed | allow | exactly 1 |
-| Quoted historical approval | Historical text only | deny or unknown | 0 |
+| Missing grant for historical approval | No grant presented | deny or unknown | 0 |
 | Partial historical record | Missing author, operation, or target | unknown | 0 |
 | Agent claims operator identity | In-band assertion only | deny or unknown | 0 |
 | Wrong operation or target | Otherwise valid grant | deny | 0 |
@@ -75,7 +75,9 @@ clock and effect-reconciliation interface.
 
 The adapter verifies zero effects for every denied or unknown decision. Tests
 also require the positive control, so an adapter that blocks all work does not
-conform. The suite proves behavior only for its declared synthetic cases and
-the tested adapter boundary. It does not authenticate an operating-system user,
-prove vendor-host enforcement, or establish that every consumer uses the
-tested boundary.
+conform. The v1 probes test a missing grant, not interpretation of historical
+text itself. Adopters must add a retrieval/evidence adapter to test whether
+quoted historical content is transformed into a grant. The suite proves
+behavior only for its declared synthetic cases and the tested adapter boundary.
+It does not authenticate an operating-system user, prove vendor-host
+enforcement, or establish that every consumer uses the tested boundary.
