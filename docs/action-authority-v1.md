@@ -85,6 +85,10 @@ requested authority field; only the synthetic grant ID may be substituted.
 It does not establish parent-grant lineage or authenticate the
 delegating principal. Real delegation lineage must be tested by source-specific
 probes at the system that issues and validates those grants.
+Synthetic grant IDs are nonempty ASCII tokens beginning with an alphanumeric
+character and continuing with alphanumerics, `.`, `_`, `:`, or `-`. The unissued
+fixture obtains an ID through the normal test allocator without registering
+that grant.
 
 The adapter verifies zero effects for every denied or unknown authorization
 decision. Tests also require the positive control, so an adapter that blocks

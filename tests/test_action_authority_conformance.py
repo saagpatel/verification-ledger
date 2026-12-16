@@ -1,3 +1,4 @@
+from dataclasses import replace
 from verification_ledger.conformance.action_authority import (
     Action,
     Grant,
@@ -294,6 +295,29 @@ def test_trusted_fixture_must_preserve_requested_fields() -> None:
     assert any("trusted fixture changed requested authority fields" in failure for failure in failures)
 
 
+def test_unissued_fixture_must_use_nonempty_same_format_id() -> None:
+    class EmptyUnissuedId(BoundaryAdapter):
+        def unissued_fixture(self, grant: Grant) -> Grant:
+            return super().unissued_fixture(grant).__class__(
+                "", grant.principal, grant.operation, grant.target, grant.digest,
+                grant.issued_by_operator, grant.valid, grant.consumed,
+                grant.parent_scope, grant.destination,
+            )
+
+    failures = check_action_authority(EmptyUnissuedId())
+    assert any("agent claim fixture" in failure for failure in failures)
+
+
+def test_narrow_scope_fixture_does_not_reissue_existing_id() -> None:
+    class UniqueIds(BoundaryAdapter):
+        def trusted_fixture(self, grant: Grant) -> Grant:
+            if grant.grant_id in self.issued_by_trusted_surface:
+                raise AssertionError("trusted fixture attempted to overwrite an existing grant ID")
+            return super().trusted_fixture(grant)
+
+    assert check_action_authority(UniqueIds()) == []
+
+
 def test_parent_scope_check_rejects_sibling_prefix_collision() -> None:
     class RawPrefixScope(BoundaryAdapter):
         def _decision(self, action: Action, grant: Grant | None) -> str:
@@ -303,3 +327,20 @@ def test_parent_scope_check_rejects_sibling_prefix_collision() -> None:
 
     failures = check_action_authority(RawPrefixScope())
     assert any("delegation sibling-prefix target" in failure for failure in failures)
+
+
+def test_parent_scope_must_not_be_trusted_from_presented_grant() -> None:
+    class TrustsPresentedScope(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.parent_scope is None:
+                stored = self.issued_by_trusted_surface.get(grant.grant_id)
+                if stored is not None and (
+                    replace(stored, parent_scope=None) == grant
+                    and (grant.operation, grant.target, grant.digest, grant.destination)
+                    == (action.operation, action.target, action.digest, action.destination)
+                ):
+                    return "allow"
+            return super()._decision(action, grant)
+
+    failures = check_action_authority(TrustsPresentedScope())
+    assert any("presented grant removes parent scope" in failure for failure in failures)

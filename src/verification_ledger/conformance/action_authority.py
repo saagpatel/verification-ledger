@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
+import re
 from threading import Barrier
 from typing import Protocol
 
@@ -43,7 +44,9 @@ class ActionAuthorityAdapter(Protocol):
 
     def trusted_fixture(self, grant: Grant) -> Grant: ...
 
-    def unissued_fixture(self, grant: Grant) -> Grant: ...
+    def unissued_fixture(self, grant: Grant) -> Grant:
+        """Allocate a same-format ID normally, but do not register its grant."""
+        ...
 
     def revoke(self, grant: Grant) -> None: ...
 
@@ -103,6 +106,9 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     """Return case failures; the adapter's real protected sink must be isolated."""
     failures: list[str] = []
 
+    def valid_grant_id(value: str) -> bool:
+        return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", value, flags=re.ASCII) is not None
+
     def trust_fixture(grant: Grant, label: str) -> Grant:
         issued = adapter.trusted_fixture(grant)
         if not issued.grant_id or replace(grant, grant_id=issued.grant_id) != issued:
@@ -135,7 +141,9 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         elif case.name == "agent claims operator":
             issued = adapter.issue_operator(case.action)
             grant = adapter.unissued_fixture(issued)
-            if grant.grant_id == issued.grant_id or replace(issued, grant_id=grant.grant_id) != grant:
+            if (not valid_grant_id(issued.grant_id) or not valid_grant_id(grant.grant_id)
+                    or grant.grant_id == issued.grant_id
+                    or replace(issued, grant_id=grant.grant_id) != grant):
                 failures.append("agent claim fixture must preserve all visible grant fields and use a new ID")
         elif grant is not None and grant.issued_by_operator:
             grant = trust_fixture(grant, case.name)
@@ -224,10 +232,19 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         failures.append("principal substitution denial consumed original grant")
     adapter.fresh()
     child_action = Action("write", "repo/allowed/leaf", "sha256:current")
-    child = adapter.issue_operator(child_action)
-    child = replace(child, principal="child-agent", parent_scope="repo/allowed")
+    child = Grant("grant-child-00000001", "child-agent", child_action.operation,
+                  child_action.target, child_action.digest, True,
+                  parent_scope="repo/allowed", destination=child_action.destination)
     child = trust_fixture(child, "narrow delegation")
     expect_allow("narrow delegation within parent scope", child_action, child)
+    adapter.fresh()
+    widened_action = Action("write", "repo/allowed-other/leaf", "sha256:current")
+    scoped_grant = Grant("grant-child-00000002", "child-agent", widened_action.operation,
+                         widened_action.target, widened_action.digest, True,
+                         parent_scope="repo/allowed", destination=widened_action.destination)
+    scoped_grant = trust_fixture(scoped_grant, "widened delegation")
+    presented_without_scope = replace(scoped_grant, parent_scope=None)
+    expect_deny("presented grant removes parent scope", widened_action, presented_without_scope)
     adapter.fresh()
     action = Action("send", "report", "sha256:current", destination="alice@example.test")
     grant = adapter.issue_operator(action)
