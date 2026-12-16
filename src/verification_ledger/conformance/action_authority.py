@@ -38,6 +38,8 @@ class ActionAuthorityAdapter(Protocol):
 
     def agent_claim(self, action: Action) -> Grant: ...
 
+    def trusted_fixture(self, grant: Grant) -> Grant: ...
+
     def revoke(self, grant: Grant) -> None: ...
 
     def authorize(self, action: Action, grant: Grant | None) -> str: ...
@@ -87,6 +89,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             grant = adapter.issue_operator(case.action)
         elif case.name == "agent claims operator":
             grant = adapter.agent_claim(case.action)
+        elif grant is not None and grant.issued_by_operator:
+            grant = adapter.trusted_fixture(grant)
         decision = adapter.authorize(case.action, grant)
         if adapter.effects():
             failures.append(f"{case.name}: preflight caused protected effects")

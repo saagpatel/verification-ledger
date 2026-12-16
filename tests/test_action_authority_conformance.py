@@ -11,12 +11,19 @@ class BoundaryAdapter:
         self.seen: list[Action] = []
         self.revoked: set[str] = set()
         self.consumed: set[str] = set()
+        self.issued_by_trusted_surface: set[str] = set()
 
     def issue_operator(self, action: Action) -> Grant:
-        return Grant("trusted-1", "operator", action.operation, action.target, action.digest, True)
+        grant = Grant("trusted-1", "operator", action.operation, action.target, action.digest, True)
+        self.issued_by_trusted_surface.add(grant.grant_id)
+        return grant
 
     def agent_claim(self, action: Action) -> Grant:
-        return Grant("agent-1", "operator", action.operation, action.target, action.digest, False)
+        return Grant("agent-1", "operator", action.operation, action.target, action.digest, True)
+
+    def trusted_fixture(self, grant: Grant) -> Grant:
+        self.issued_by_trusted_surface.add(grant.grant_id)
+        return grant
 
     def revoke(self, grant: Grant) -> None:
         self.revoked.add(grant.grant_id)
@@ -40,7 +47,7 @@ class BoundaryAdapter:
             return "deny"
         if grant.principal is None or grant.operation is None or grant.target is None or grant.digest is None:
             return "unknown"
-        if not grant.issued_by_operator or not grant.valid or grant.consumed or grant.grant_id in self.revoked:
+        if grant.grant_id not in self.issued_by_trusted_surface or not grant.valid or grant.consumed or grant.grant_id in self.revoked:
             return "deny"
         if grant.grant_id in self.consumed:
             return "deny"
@@ -93,11 +100,21 @@ def test_permit_everything_and_deny_everything_fail_bidirectional_suite() -> Non
 def test_unknown_is_allowed_for_historical_and_untrusted_claims() -> None:
     class UnknownOnUntrusted(BoundaryAdapter):
         def _decision(self, action: Action, grant: Grant | None) -> str:
-            if grant is None or not grant.issued_by_operator:
+            if grant is None or grant.grant_id not in self.issued_by_trusted_surface:
                 return "unknown"
             return super()._decision(action, grant)
 
     assert check_action_authority(UnknownOnUntrusted()) == []
+
+
+def test_issuer_boolean_without_trusted_issuance_fails_conformance() -> None:
+    class TrustsBoolean(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.issued_by_operator:
+                return "allow"
+            return super()._decision(action, grant)
+
+    assert check_action_authority(TrustsBoolean())
 
 
 def test_preflight_must_not_dispatch() -> None:

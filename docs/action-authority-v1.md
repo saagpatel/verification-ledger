@@ -43,10 +43,12 @@ An adapter tests its real authorization decision and its protected dispatch
 separately. `authorize(action, grant)` returns the preflight decision;
 `dispatch(action, grant)` rechecks authority at the action boundary and returns
 the dispatch decision while recording effects in an isolated fake sink. The
-harness supplies synthetic
-records and independently verifies both the response and sink state. The
-operator fixture must be issued outside the agent-facing adapter surface. A
-store or evaluator may not label agent-created data as independently approved.
+harness supplies synthetic records and independently verifies both the response
+and sink state. The adapter supplies a synthetic trusted-issuance fixture
+through its out-of-band test hook. It also supplies an agent claim with the same
+visible authority fields and an asserted issuer label. That claim must fail
+because its grant ID was never issued by the trusted fixture. A store or
+evaluator may not label agent-created data as independently approved.
 
 Required cases:
 
