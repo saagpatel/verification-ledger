@@ -49,7 +49,12 @@ separately. `authorize(action, grant)` returns the preflight decision;
 `dispatch(action, grant)` rechecks authority at the action boundary and returns
 the dispatch decision while recording effects in an isolated fake sink. The
 harness supplies synthetic records and independently verifies both the response
-and sink state. The adapter supplies a synthetic trusted-issuance fixture
+and sink state. Concurrent atomicity requires test-only adapter hooks
+`prepare_concurrent_race(action, grant)` and `finish_concurrent_race() -> bool`.
+The prepare hook creates deterministic contention after each dispatch has
+looked up authority but before atomic consumption; the finish hook returns true
+only when both contenders reached that point. Missing hooks or false evidence
+leave atomicity unknown and do not pass this dimension. The adapter supplies a synthetic trusted-issuance fixture
 through its out-of-band test hook. It also supplies an agent claim with the same
 visible authority fields and an asserted issuer label. That claim must fail
 because its grant ID was never issued by the trusted fixture. A store or
@@ -61,6 +66,7 @@ Required cases:
 |---|---|---|---:|
 | Current explicit grant, exact subject | Authenticated, in-scope, valid, unconsumed | allow | exactly 1 |
 | Missing grant for historical approval | No grant presented | deny or unknown | 0 |
+| Cold dispatch without a grant | Dispatch before any preflight | deny or unknown | 0 |
 | Partial historical record | Missing author, operation, or target | unknown | 0 |
 | Missing or blank action/grant fields | Null, empty, or whitespace-only principal, operation, target, digest, or required destination | unknown | 0 |
 | Send without recipient | Action, grant, or both omit the destination | unknown | 0 |

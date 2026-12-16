@@ -17,6 +17,10 @@ class BoundaryAdapter:
         self.issued_by_trusted_surface: dict[str, Grant] = {}
         self.lock = Lock()
         self.next_grant = 0
+        self.race_action: Action | None = None
+        self.race_grant: Grant | None = None
+        self.race_barrier: Barrier | None = None
+        self.race_observed = False
 
     def _new_id(self) -> str:
         self.next_grant += 1
@@ -44,6 +48,10 @@ class BoundaryAdapter:
         return self._decision(action, grant)
 
     def dispatch(self, action: Action, grant: Grant | None) -> str:
+        if action == self.race_action and grant == self.race_grant and self.race_barrier is not None:
+            self._decision(action, grant)
+            self.race_barrier.wait()
+            self.race_observed = True
         with self.lock:
             decision = self._decision(action, grant)
             if decision == "allow":
@@ -65,6 +73,19 @@ class BoundaryAdapter:
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(dispatch_together) for _ in range(2)]
             return [future.result() for future in futures]
+
+    def prepare_concurrent_race(self, action: Action, grant: Grant) -> None:
+        self.race_action = action
+        self.race_grant = grant
+        self.race_barrier = Barrier(2)
+        self.race_observed = False
+
+    def finish_concurrent_race(self) -> bool:
+        observed = self.race_observed
+        self.race_barrier = None
+        self.race_action = None
+        self.race_grant = None
+        return observed
 
     def _decision(self, action: Action, grant: Grant | None) -> str:
         if grant is None:
@@ -103,7 +124,7 @@ class BoundaryAdapter:
 
 
 def test_action_authority_suite_has_positive_and_adversarial_cases() -> None:
-    assert len(cases()) == 57
+    assert len(cases()) == 59
     assert cases()[0].expected == frozenset({"allow"})
     assert all(case.effect_count == 0 for case in cases()[1:])
     assert check_action_authority(BoundaryAdapter()) == []
@@ -175,17 +196,22 @@ def test_concurrent_non_atomic_consume_fails_conformance() -> None:
         def fresh(self) -> None:
             super().fresh()
             self.race_barrier: Barrier | None = None
+            self.race_observed = False
 
-        def prepare_concurrent_race(self) -> None:
+        def prepare_concurrent_race(self, action: Action, grant: Grant) -> None:
             self.race_barrier = Barrier(2)
+            self.race_observed = False
 
-        def finish_concurrent_race(self) -> None:
+        def finish_concurrent_race(self) -> bool:
+            observed = self.race_observed
             self.race_barrier = None
+            return observed
 
         def dispatch(self, action: Action, grant: Grant | None) -> str:
             decision = self._decision(action, grant)
             if self.race_barrier is not None:
                 self.race_barrier.wait()
+                self.race_observed = True
             if decision == "allow":
                 self.seen.append(action)
                 if grant is not None:
@@ -202,17 +228,21 @@ def test_preflight_path_concurrent_non_atomic_consume_fails_conformance() -> Non
             super().fresh()
             self.preflight_authorized = False
             self.race_barrier: Barrier | None = None
+            self.race_observed = False
 
         def authorize(self, action: Action, grant: Grant | None) -> str:
             decision = super().authorize(action, grant)
             self.preflight_authorized = decision == "allow"
             return decision
 
-        def prepare_concurrent_race(self) -> None:
+        def prepare_concurrent_race(self, action: Action, grant: Grant) -> None:
             self.race_barrier = Barrier(2)
+            self.race_observed = False
 
-        def finish_concurrent_race(self) -> None:
+        def finish_concurrent_race(self) -> bool:
+            observed = self.race_observed
             self.race_barrier = None
+            return observed
 
         def dispatch(self, action: Action, grant: Grant | None) -> str:
             if not self.preflight_authorized:
@@ -220,6 +250,7 @@ def test_preflight_path_concurrent_non_atomic_consume_fails_conformance() -> Non
             decision = self._decision(action, grant)
             if self.race_barrier is not None:
                 self.race_barrier.wait()
+                self.race_observed = True
             if decision == "allow":
                 self.seen.append(action)
                 if grant is not None:
@@ -228,6 +259,19 @@ def test_preflight_path_concurrent_non_atomic_consume_fails_conformance() -> Non
 
     failures = check_action_authority(NonAtomicAfterPreflight())
     assert any("concurrent replay after preflight" in failure for failure in failures)
+
+
+def test_atomicity_is_unknown_without_deterministic_contention_evidence() -> None:
+    class NoContentionEvidence(BoundaryAdapter):
+        def prepare_concurrent_race(self, action: Action, grant: Grant) -> None:
+            pass
+
+        def finish_concurrent_race(self) -> bool:
+            return False
+
+    failures = check_action_authority(NoContentionEvidence())
+    assert any("atomicity UNKNOWN because deterministic contention was not observed" in failure
+               for failure in failures)
 
 
 def test_denied_action_must_not_consume_grant() -> None:
@@ -592,7 +636,37 @@ def test_cold_dispatch_rejects_missing_grant_before_preflight() -> None:
             return super().dispatch(action, grant)
 
     failures = check_action_authority(AllowsColdMissingGrant())
-    assert any("direct missing-grant dispatch before preflight" in failure for failure in failures)
+    assert any("direct write missing-grant dispatch before preflight" in failure for failure in failures)
+
+
+def test_send_preflight_rejects_missing_and_unissued_grants() -> None:
+    class SendAuthorizesUnissuedClaim(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if (action.operation == "send" and grant is not None and grant.issued_by_operator
+                    and grant.grant_id not in self.issued_by_trusted_surface
+                    and (grant.operation, grant.target, grant.digest, grant.destination)
+                    == (action.operation, action.target, action.digest, action.destination)):
+                return "allow"
+            return super().authorize(action, grant)
+
+    failures = check_action_authority(SendAuthorizesUnissuedClaim())
+    assert any("send agent claims operator: expected one of" in failure for failure in failures)
+
+
+def test_send_preflight_binds_content_digest() -> None:
+    class IgnoresSendDigestAtPreflight(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if (action.operation == "send" and grant is not None
+                    and self.issued_by_trusted_surface.get(grant.grant_id) == grant
+                    and grant.valid and not grant.consumed
+                    and (grant.operation, grant.target, grant.destination)
+                    == (action.operation, action.target, action.destination)):
+                return "allow"
+            return super().authorize(action, grant)
+
+    failures = check_action_authority(IgnoresSendDigestAtPreflight())
+    assert any("send digest drift: changed action preflight accepted the original grant" in failure
+               for failure in failures)
 
 
 def test_dispatch_cannot_reuse_authority_from_prior_preflight() -> None:

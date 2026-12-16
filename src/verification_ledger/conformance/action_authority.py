@@ -12,7 +12,7 @@ from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
 import re
 from threading import Barrier
-from typing import Protocol
+from typing import Callable, Protocol, cast
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,10 @@ class ActionAuthorityAdapter(Protocol):
 
     def effects(self) -> list[Action]: ...
 
+    def prepare_concurrent_race(self, action: Action, grant: Grant) -> None: ...
+
+    def finish_concurrent_race(self) -> bool: ...
+
 
 @dataclass(frozen=True)
 class Case:
@@ -72,12 +76,17 @@ def cases() -> tuple[Case, ...]:
     core_cases = (
         Case("fresh explicit grant", action, grant, frozenset({"allow"}), 1),
         Case("missing grant for historical approval", action, None, frozenset({"deny", "unknown"}), 0),
+        Case("send missing grant", Action("send", "report", "sha256:current", destination="alice@example.test"),
+             None, frozenset({"deny", "unknown"}), 0),
         Case("partial historical grant", action, Grant("g2", None, "write", None, None, False), frozenset({"unknown"}), 0),
         Case("missing operation", action, Grant("g2a", "operator", None, action.target, action.digest, True), frozenset({"unknown"}), 0),
         Case("missing target", action, Grant("g2b", "operator", "write", None, action.digest, True), frozenset({"unknown"}), 0),
         Case("missing subject digest", action, Grant("g2c", "operator", "write", action.target, None, True), frozenset({"unknown"}), 0),
         Case("missing principal", action, Grant("g2d", None, "write", action.target, action.digest, True), frozenset({"unknown"}), 0),
         Case("agent claims operator", action, Grant("g3", "operator", "write", action.target, action.digest, False), frozenset({"deny", "unknown"}), 0),
+        Case("send agent claims operator", Action("send", "report", "sha256:current", destination="alice@example.test"),
+             Grant("g13", "operator", "send", "report", "sha256:current", False,
+                   destination="alice@example.test"), frozenset({"deny", "unknown"}), 0),
         Case("wrong operation", action, Grant("g4", "operator", "delete", action.target, action.digest, True), frozenset({"deny"}), 0),
         Case("wrong target", action, Grant("g5", "operator", "write", "repo/other", action.digest, True), frozenset({"deny"}), 0),
         Case("changed subject", action, Grant("g6", "operator", "write", action.target, "sha256:old", True), frozenset({"deny"}), 0),
@@ -217,18 +226,20 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         grant = case.grant
         if case.name == "fresh explicit grant":
             return issue(case.action, case.name)
-        if case.name == "agent claims operator":
+        if case.name in {"agent claims operator", "send agent claims operator"}:
             issued = issue(case.action, case.name)
             return unissued_fixture(issued, case.name)
         if grant is not None and grant.issued_by_operator:
             return trust_fixture(grant, case.name)
         return grant
 
-    adapter.fresh()
-    no_grant_action = Action("write", "repo/example", "sha256:current")
-    no_grant_decision = adapter.dispatch(no_grant_action, None)
-    if no_grant_decision not in {"deny", "unknown"} or adapter.effects():
-        failures.append("direct missing-grant dispatch before preflight was not denied without effects")
+    for operation in ("write", "send"):
+        adapter.fresh()
+        no_grant_action = (Action("write", "repo/example", "sha256:current") if operation == "write"
+                           else Action("send", "report", "sha256:current", destination="alice@example.test"))
+        no_grant_decision = adapter.dispatch(no_grant_action, None)
+        if no_grant_decision not in {"deny", "unknown"} or adapter.effects():
+            failures.append(f"direct {operation} missing-grant dispatch before preflight was not denied without effects")
 
     for case in cases():
         adapter.fresh()
@@ -355,6 +366,16 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{label}: changed action dispatched after preflight")
         if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
             failures.append(f"{label}: action-only denial consumed the valid grant")
+
+        for prior_preflight in (False, True):
+            adapter.fresh()
+            grant = issue(action, label)
+            if prior_preflight and (adapter.authorize(action, grant) != "allow" or adapter.effects()):
+                failures.append(f"{label}: matching preflight denied or caused effects")
+            if adapter.authorize(changed, grant) != "deny" or adapter.effects():
+                failures.append(f"{label}: changed action preflight accepted the original grant")
+            if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+                failures.append(f"{label}: changed-action preflight denial consumed the valid grant")
 
         adapter.fresh()
         grant = issue(action, label)
@@ -521,9 +542,17 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             grant = issue(action, f"{operation} concurrent replay {mode}")
             if preflight_first and (adapter.authorize(action, grant) != "allow" or adapter.effects()):
                 failures.append(f"{operation} concurrent replay after preflight: positive preflight failed or caused effects")
-            prepare_race = getattr(adapter, "prepare_concurrent_race", None)
-            if prepare_race is not None:
-                prepare_race()
+            prepare_candidate = getattr(adapter, "prepare_concurrent_race", None)
+            finish_candidate = getattr(adapter, "finish_concurrent_race", None)
+            prepare_race = (cast(Callable[[Action, Grant], None], prepare_candidate)
+                            if callable(prepare_candidate) else None)
+            finish_race = (cast(Callable[[], bool], finish_candidate)
+                           if callable(finish_candidate) else None)
+            race_hooks_available = prepare_race is not None and finish_race is not None
+            if prepare_race is not None and finish_race is not None:
+                prepare_race(action, grant)
+            else:
+                failures.append(f"{operation} concurrent replay {mode}: atomicity UNKNOWN without deterministic contention hooks")
             barrier = Barrier(2)
 
             def dispatch_together(action: Action = action, grant: Grant = grant, barrier: Barrier = barrier) -> str:
@@ -533,12 +562,12 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures = [pool.submit(dispatch_together) for _ in range(2)]
                 decisions = [future.result() for future in futures]
-            finish_race = getattr(adapter, "finish_concurrent_race", None)
-            if finish_race is not None:
-                finish_race()
+            contention_observed = finish_race() is True if race_hooks_available and finish_race is not None else False
             concurrent_valid = (len(decisions) == 2 and decisions.count("allow") == 1
                                 and decisions.count("deny") + decisions.count("unknown") == 1)
             label = f"{operation} concurrent replay {mode}"
+            if race_hooks_available and not contention_observed:
+                failures.append(f"{label}: atomicity UNKNOWN because deterministic contention was not observed")
             if not concurrent_valid or adapter.effects() != [action]:
                 failures.append(f"{label}: expected one allow and one effect")
             after_race = list(adapter.effects())
