@@ -64,10 +64,12 @@ Required cases:
 | Uncertain result after dispatch | Dispatch began, readback absent | unknown | no retry |
 
 The executable vectors live in `verification_ledger.conformance.action_authority`.
-The current v1 vector set represents revocation and consumed one-time grants;
-it does not yet exercise clock-based expiry or a post-dispatch readback. Those
-remain adopter-specific extensions until the adapter contract exposes a
-deterministic clock and effect-reconciliation interface.
+They exercise revocation between preflight and dispatch, replay of one stable
+one-time grant, each required field missing individually, and verify that
+preflight itself has no protected effects. The current v1 vector set does not
+yet exercise clock-based expiry or post-dispatch readback. Those remain
+adopter-specific extensions until the adapter contract exposes a deterministic
+clock and effect-reconciliation interface.
 
 The adapter verifies zero effects for every denied or unknown decision. Tests
 also require the positive control, so an adapter that blocks all work does not

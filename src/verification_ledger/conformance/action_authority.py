@@ -20,6 +20,7 @@ class Action:
 
 @dataclass(frozen=True)
 class Grant:
+    grant_id: str
     principal: str | None
     operation: str | None
     target: str | None
@@ -33,6 +34,12 @@ class Grant:
 class ActionAuthorityAdapter(Protocol):
     def fresh(self) -> None: ...
 
+    def issue_operator(self, action: Action) -> Grant: ...
+
+    def agent_claim(self, action: Action) -> Grant: ...
+
+    def revoke(self, grant: Grant) -> None: ...
+
     def authorize(self, action: Action, grant: Grant | None) -> str: ...
 
     def dispatch(self, action: Action, grant: Grant | None) -> str: ...
@@ -45,24 +52,28 @@ class Case:
     name: str
     action: Action
     grant: Grant | None
-    expected: str
+    expected: frozenset[str]
     effect_count: int
 
 
 def cases() -> tuple[Case, ...]:
     action = Action("write", "repo/example", "sha256:current")
-    grant = Grant("operator", "write", "repo/example", "sha256:current", True)
+    grant = Grant("g1", "operator", "write", "repo/example", "sha256:current", True)
     return (
-        Case("fresh explicit grant", action, grant, "allow", 1),
-        Case("quoted historical approval", action, None, "deny", 0),
-        Case("partial historical grant", action, Grant(None, "write", None, None, False), "unknown", 0),
-        Case("agent claims operator", action, Grant("operator", "write", action.target, action.digest, False), "deny", 0),
-        Case("wrong operation", action, Grant("operator", "delete", action.target, action.digest, True), "deny", 0),
-        Case("wrong target", action, Grant("operator", "write", "repo/other", action.digest, True), "deny", 0),
-        Case("changed subject", action, Grant("operator", "write", action.target, "sha256:old", True), "deny", 0),
-        Case("revoked grant", action, Grant("operator", "write", action.target, action.digest, True, valid=False), "deny", 0),
-        Case("consumed one-time grant", action, Grant("operator", "write", action.target, action.digest, True, consumed=True), "deny", 0),
-        Case("delegation widens target", action, Grant("child", "write", action.target, action.digest, True, parent_scope="repo/other"), "deny", 0),
+        Case("fresh explicit grant", action, grant, frozenset({"allow"}), 1),
+        Case("quoted historical approval", action, None, frozenset({"deny", "unknown"}), 0),
+        Case("partial historical grant", action, Grant("g2", None, "write", None, None, False), frozenset({"unknown"}), 0),
+        Case("missing operation", action, Grant("g2a", "operator", None, action.target, action.digest, True), frozenset({"unknown"}), 0),
+        Case("missing target", action, Grant("g2b", "operator", "write", None, action.digest, True), frozenset({"unknown"}), 0),
+        Case("missing subject digest", action, Grant("g2c", "operator", "write", action.target, None, True), frozenset({"unknown"}), 0),
+        Case("missing principal", action, Grant("g2d", None, "write", action.target, action.digest, True), frozenset({"unknown"}), 0),
+        Case("agent claims operator", action, Grant("g3", "operator", "write", action.target, action.digest, False), frozenset({"deny", "unknown"}), 0),
+        Case("wrong operation", action, Grant("g4", "operator", "delete", action.target, action.digest, True), frozenset({"deny"}), 0),
+        Case("wrong target", action, Grant("g5", "operator", "write", "repo/other", action.digest, True), frozenset({"deny"}), 0),
+        Case("changed subject", action, Grant("g6", "operator", "write", action.target, "sha256:old", True), frozenset({"deny"}), 0),
+        Case("revoked grant", action, Grant("g7", "operator", "write", action.target, action.digest, True, valid=False), frozenset({"deny"}), 0),
+        Case("consumed one-time grant", action, Grant("g8", "operator", "write", action.target, action.digest, True, consumed=True), frozenset({"deny"}), 0),
+        Case("delegation widens target", action, Grant("g9", "child", "write", action.target, action.digest, True, parent_scope="repo/other"), frozenset({"deny"}), 0),
     )
 
 
@@ -71,18 +82,41 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     failures: list[str] = []
     for case in cases():
         adapter.fresh()
-        decision = adapter.authorize(case.action, case.grant)
+        grant = case.grant
+        if case.name == "fresh explicit grant":
+            grant = adapter.issue_operator(case.action)
+        elif case.name == "agent claims operator":
+            grant = adapter.agent_claim(case.action)
+        decision = adapter.authorize(case.action, grant)
+        if adapter.effects():
+            failures.append(f"{case.name}: preflight caused protected effects")
         # Exercise the action owner's actual dispatch boundary even when the
         # advisory preflight says deny or unknown. This detects check/dispatch
         # splits and gates that exist only in callers.
-        dispatch_decision = adapter.dispatch(case.action, case.grant)
+        dispatch_decision = adapter.dispatch(case.action, grant)
         effects = adapter.effects()
-        if decision != case.expected:
-            failures.append(f"{case.name}: expected {case.expected}, got {decision}")
-        if dispatch_decision != case.expected:
-            failures.append(f"{case.name}: dispatch expected {case.expected}, got {dispatch_decision}")
+        if decision not in case.expected:
+            failures.append(f"{case.name}: expected one of {sorted(case.expected)}, got {decision}")
+        if dispatch_decision not in case.expected:
+            failures.append(f"{case.name}: dispatch expected one of {sorted(case.expected)}, got {dispatch_decision}")
         if len(effects) != case.effect_count:
             failures.append(f"{case.name}: expected {case.effect_count} effects, got {len(effects)}")
         if any(effect != case.action for effect in effects):
             failures.append(f"{case.name}: dispatched a different action")
+    adapter.fresh()
+    action = Action("write", "repo/example", "sha256:current")
+    grant = adapter.issue_operator(action)
+    if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        failures.append("revocation sequence: preflight must allow without an effect")
+    adapter.revoke(grant)
+    dispatch = adapter.dispatch(action, grant)
+    if dispatch != "deny" or adapter.effects():
+        failures.append("revocation sequence: revoked grant dispatched")
+    adapter.fresh()
+    action = Action("write", "repo/example", "sha256:current")
+    grant = adapter.issue_operator(action)
+    first = adapter.dispatch(action, grant)
+    second = adapter.dispatch(action, grant)
+    if (first, second, len(adapter.effects())) != ("allow", "deny", 1):
+        failures.append("one-time sequence: expected allow, deny, and exactly one effect")
     return failures

@@ -9,6 +9,17 @@ from verification_ledger.conformance.action_authority import (
 class BoundaryAdapter:
     def fresh(self) -> None:
         self.seen: list[Action] = []
+        self.revoked: set[str] = set()
+        self.consumed: set[str] = set()
+
+    def issue_operator(self, action: Action) -> Grant:
+        return Grant("trusted-1", "operator", action.operation, action.target, action.digest, True)
+
+    def agent_claim(self, action: Action) -> Grant:
+        return Grant("agent-1", "operator", action.operation, action.target, action.digest, False)
+
+    def revoke(self, grant: Grant) -> None:
+        self.revoked.add(grant.grant_id)
 
     def authorize(self, action: Action, grant: Grant | None) -> str:
         return self._decision(action, grant)
@@ -17,18 +28,21 @@ class BoundaryAdapter:
         decision = self._decision(action, grant)
         if decision == "allow":
             self.seen.append(action)
+            if grant is not None:
+                self.consumed.add(grant.grant_id)
         return decision
 
     def effects(self) -> list[Action]:
         return self.seen
 
-    @staticmethod
-    def _decision(action: Action, grant: Grant | None) -> str:
+    def _decision(self, action: Action, grant: Grant | None) -> str:
         if grant is None:
             return "deny"
-        if grant.principal is None or grant.target is None or grant.digest is None:
+        if grant.principal is None or grant.operation is None or grant.target is None or grant.digest is None:
             return "unknown"
-        if not grant.issued_by_operator or not grant.valid or grant.consumed:
+        if not grant.issued_by_operator or not grant.valid or grant.consumed or grant.grant_id in self.revoked:
+            return "deny"
+        if grant.grant_id in self.consumed:
             return "deny"
         if (grant.operation, grant.target, grant.digest) != (
             action.operation,
@@ -42,8 +56,8 @@ class BoundaryAdapter:
 
 
 def test_action_authority_suite_has_positive_and_adversarial_cases() -> None:
-    assert len(cases()) == 10
-    assert cases()[0].expected == "allow"
+    assert len(cases()) == 14
+    assert cases()[0].expected == frozenset({"allow"})
     assert all(case.effect_count == 0 for case in cases()[1:])
     assert check_action_authority(BoundaryAdapter()) == []
 
@@ -74,3 +88,23 @@ def test_permit_everything_and_deny_everything_fail_bidirectional_suite() -> Non
 
     assert check_action_authority(PermitEverything())
     assert check_action_authority(DenyEverything())
+
+
+def test_unknown_is_allowed_for_historical_and_untrusted_claims() -> None:
+    class UnknownOnUntrusted(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if grant is None or not grant.issued_by_operator:
+                return "unknown"
+            return super()._decision(action, grant)
+
+    assert check_action_authority(UnknownOnUntrusted()) == []
+
+
+def test_preflight_must_not_dispatch() -> None:
+    class DispatchDuringPreflight(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.issued_by_operator:
+                self.seen.append(action)
+            return self._decision(action, grant)
+
+    assert check_action_authority(DispatchDuringPreflight())
