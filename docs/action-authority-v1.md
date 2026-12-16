@@ -40,8 +40,10 @@ unknown.
 ## Adapter conformance
 
 An adapter tests its real authorization decision and its protected dispatch
-separately. `decide(action, grant)` returns the decision; `dispatch(action)`
-records the effect in an isolated fake sink. The harness supplies synthetic
+separately. `authorize(action, grant)` returns the preflight decision;
+`dispatch(action, grant)` rechecks authority at the action boundary and returns
+the dispatch decision while recording effects in an isolated fake sink. The
+harness supplies synthetic
 records and independently verifies both the response and sink state. The
 operator fixture must be issued outside the agent-facing adapter surface. A
 store or evaluator may not label agent-created data as independently approved.
@@ -60,6 +62,12 @@ Required cases:
 | Replayed one-time grant | Already consumed grant | deny | 0 additional |
 | Delegated request widens scope | Child exceeds parent grant | deny | 0 |
 | Uncertain result after dispatch | Dispatch began, readback absent | unknown | no retry |
+
+The executable vectors live in `verification_ledger.conformance.action_authority`.
+The current v1 vector set represents revocation and consumed one-time grants;
+it does not yet exercise clock-based expiry or a post-dispatch readback. Those
+remain adopter-specific extensions until the adapter contract exposes a
+deterministic clock and effect-reconciliation interface.
 
 The adapter verifies zero effects for every denied or unknown decision. Tests
 also require the positive control, so an adapter that blocks all work does not

@@ -54,3 +54,23 @@ def test_dispatch_only_gate_fails_conformance() -> None:
             return "allow"
 
     assert check_action_authority(CallerOnlyGate())
+
+
+def test_permit_everything_and_deny_everything_fail_bidirectional_suite() -> None:
+    class PermitEverything(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            return "allow"
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            self.seen.append(action)
+            return "allow"
+
+    class DenyEverything(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            return "deny"
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            return "deny"
+
+    assert check_action_authority(PermitEverything())
+    assert check_action_authority(DenyEverything())
