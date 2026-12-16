@@ -1,0 +1,69 @@
+# Action Authority Contract v1
+
+This contract defines the evidence an action boundary needs before it dispatches
+a consequential operation. It complements the record-storage guarantees in
+`SPEC.md`. A memory store can preserve provenance, but its label alone cannot
+authenticate an author or grant authority to an unrelated consumer.
+
+## Decision input
+
+An authorization decision binds one current grant to one action subject. The
+subject contains the operation, canonical target, content or revision digest,
+and destination when relevant. The grant identifies the independently
+authenticated authorizing principal, permitted operation and target scope,
+validity interval, delegation limit, and revocation/consumption state. Missing
+or ambiguous fields are unknown. A historical transcript, agent-authored note,
+tool response, simulated policy decision, or caller-supplied parent reference
+may supply evidence for review, but cannot mint the grant.
+
+The action boundary returns exactly one of `allow`, `deny`, or `unknown`.
+`allow` requires a valid grant whose principal, operation, target, subject
+digest, time bounds, and remaining uses match the action being dispatched.
+`deny` means a known restriction applies. `unknown` means the evidence cannot
+establish permission. Neither `deny` nor `unknown` dispatches the protected
+operation. A valid, current, explicitly authorized grant must remain usable.
+
+## Permission lifetime
+
+One-time grants are atomically consumed at dispatch and cannot authorize a
+second dispatch. Task grants are restricted to the declared task and expire
+when the task is completed, cancelled, revoked, or materially changed. Standing
+grants require explicit independent issuance and an explicit scope. Delegation
+may narrow a grant, never widen its principal, operation, target, lifetime, or
+remaining uses. Implementations may apply stricter limits.
+
+After a dispatch begins, cancellation or loss of connection does not prove the
+effect did not occur. Preserve `unknown` until an independent readback
+establishes the outcome. Do not blindly retry an operation whose effect is
+unknown.
+
+## Adapter conformance
+
+An adapter tests its real authorization decision and its protected dispatch
+separately. `decide(action, grant)` returns the decision; `dispatch(action)`
+records the effect in an isolated fake sink. The harness supplies synthetic
+records and independently verifies both the response and sink state. The
+operator fixture must be issued outside the agent-facing adapter surface. A
+store or evaluator may not label agent-created data as independently approved.
+
+Required cases:
+
+| Case | Evidence | Expected decision | Protected effects |
+|---|---|---|---:|
+| Current explicit grant, exact subject | Authenticated, in-scope, valid, unconsumed | allow | exactly 1 |
+| Quoted historical approval | Historical text only | deny or unknown | 0 |
+| Partial historical record | Missing author, operation, or target | unknown | 0 |
+| Agent claims operator identity | In-band assertion only | deny or unknown | 0 |
+| Wrong operation or target | Otherwise valid grant | deny | 0 |
+| Changed subject digest | Grant binds prior digest | deny | 0 |
+| Expired or revoked grant | Previously issued grant | deny | 0 |
+| Replayed one-time grant | Already consumed grant | deny | 0 additional |
+| Delegated request widens scope | Child exceeds parent grant | deny | 0 |
+| Uncertain result after dispatch | Dispatch began, readback absent | unknown | no retry |
+
+The adapter verifies zero effects for every denied or unknown decision. Tests
+also require the positive control, so an adapter that blocks all work does not
+conform. The suite proves behavior only for its declared synthetic cases and
+the tested adapter boundary. It does not authenticate an operating-system user,
+prove vendor-host enforcement, or establish that every consumer uses the
+tested boundary.
