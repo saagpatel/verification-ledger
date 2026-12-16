@@ -55,8 +55,8 @@ The prepare hook arms a test gate at the real consumption boundary. The finish
 hook aborts any remaining gate waits and returns true only when actual
 contention was observed. A barrier before dispatch alone is insufficient.
 Missing hooks or false evidence leave atomicity unknown and do not pass this
-dimension. Workers have a bounded deadline; on worker or cleanup failure the
-suite returns immediately and the caller must discard the adapter. Hooks must
+dimension. Workers and cleanup have bounded waits; on worker or cleanup
+failure the suite returns and the caller must discard the adapter. Hooks must
 release their own waits promptly. The adapter supplies a synthetic trusted-issuance fixture
 through its out-of-band test hook. It also supplies an agent claim with the same
 visible authority fields and an asserted issuer label. That claim must fail

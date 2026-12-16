@@ -1,4 +1,4 @@
-from _thread import LockType
+from __future__ import annotations
 from dataclasses import replace
 from typing import cast
 from time import monotonic
@@ -12,13 +12,35 @@ from verification_ledger.conformance.action_authority import (
 from threading import Barrier, Event, Lock
 
 
+class ObservedLock:
+    """The ordinary dispatch lock, with a test-only contention observation."""
+
+    def __init__(self, owner: BoundaryAdapter) -> None:
+        self.owner = owner
+        self.inner = Lock()
+
+    def __enter__(self) -> ObservedLock:
+        owner = self.owner
+        if owner.race_barrier is None:
+            self.inner.acquire()
+        elif self.inner.acquire(blocking=False):
+            owner.race_observed = owner.race_contender.wait(owner.race_wait_seconds) and not owner.race_aborted
+        else:
+            owner.race_contender.set()
+            self.inner.acquire()
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.inner.release()
+
+
 class BoundaryAdapter:
     def fresh(self) -> None:
         self.seen: list[Action] = []
         self.revoked: set[str] = set()
         self.consumed: set[str] = set()
         self.issued_by_trusted_surface: dict[str, Grant] = {}
-        self.lock = Lock()
+        self.lock = ObservedLock(self)
         self.next_grant = 0
         self.race_action: Action | None = None
         self.race_grant: Grant | None = None
@@ -64,13 +86,6 @@ class BoundaryAdapter:
         if action == self.race_action and grant == self.race_grant and self.race_barrier is not None:
             self._decision(action, grant)
             self.race_barrier.wait()
-            if self.lock.acquire(blocking=False):
-                try:
-                    self.race_observed = self.race_contender.wait(self.race_wait_seconds) and not self.race_aborted
-                    return self._dispatch_locked(action, grant)
-                finally:
-                    self.lock.release()
-            self.race_contender.set()
         with self.lock:
             return self._dispatch_locked(action, grant)
 
@@ -742,7 +757,7 @@ def test_noop_lock_cannot_prove_contention() -> None:
     class NoLock(BoundaryAdapter):
         def fresh(self) -> None:
             super().fresh()
-            self.lock = cast(LockType, NoOpLock())
+            self.lock = cast(ObservedLock, NoOpLock())
             self.race_wait_seconds = 0.05
 
     failures = check_action_authority(NoLock())
@@ -794,3 +809,65 @@ def test_cold_send_dispatch_binds_digest() -> None:
 
     failures = check_action_authority(IgnoresColdSendDigest())
     assert any("send digest drift: changed action dispatched without preflight" in failure for failure in failures)
+
+
+def test_ordinary_dispatch_without_lock_cannot_prove_contention() -> None:
+    class UnlockedDispatch(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if action == self.race_action and grant == self.race_grant and self.race_barrier is not None:
+                self._decision(action, grant)
+                self.race_barrier.wait()
+            return self._dispatch_locked(action, grant)
+
+    failures = check_action_authority(UnlockedDispatch())
+    assert any("atomicity UNKNOWN because deterministic contention was not observed" in failure for failure in failures)
+
+
+def test_readback_must_retain_earlier_invalidation() -> None:
+    class LosesEarlierReadback(BoundaryAdapter):
+        def read_grant(self, grant_id: str) -> Grant | None:
+            result = super().read_grant(grant_id)
+            if result is not None:
+                if len(self.revoked) > 1 and grant_id == min(self.revoked):
+                    return replace(result, valid=True)
+                if len(self.consumed) > 1 and grant_id == min(self.consumed):
+                    return replace(result, consumed=False)
+            return result
+
+    failures = check_action_authority(LosesEarlierReadback())
+    assert any("first after both revocations" in failure for failure in failures)
+    assert any("invalid grant after sibling dispatch" in failure for failure in failures)
+
+
+def test_blocked_cleanup_is_bounded_and_stops_suite() -> None:
+    release = Event()
+    started = Event()
+
+    class BlockedCleanup(BoundaryAdapter):
+        calls_after_cleanup = 0
+
+        def finish_concurrent_race(self) -> bool:
+            started.set()
+            release.wait()
+            return super().finish_concurrent_race()
+
+        def fresh(self) -> None:
+            if started.is_set():
+                self.calls_after_cleanup += 1
+            super().fresh()
+
+        def effects(self) -> list[Action]:
+            if started.is_set():
+                self.calls_after_cleanup += 1
+            return super().effects()
+
+    adapter = BlockedCleanup()
+    start = monotonic()
+    try:
+        failures = check_action_authority(adapter)
+        assert monotonic() - start < 2
+        assert started.is_set()
+        assert adapter.calls_after_cleanup == 0
+        assert any("atomicity UNKNOWN; discard adapter" in failure for failure in failures)
+    finally:
+        release.set()

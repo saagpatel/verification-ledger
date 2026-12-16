@@ -367,6 +367,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                 failures.append(f"{label}: grants must have distinct IDs")
             revoke_grant(first_grant, label)
             revoke_grant(second_grant, label)
+            check_readback(replace(first_grant, valid=False), f"{label}: first after both revocations")
+            check_readback(replace(second_grant, valid=False), f"{label}: second after both revocations")
             for denied_action, denied_grant in ((first_action, first_grant), (second_action, second_grant)):
                 before = list(adapter.effects())
                 if adapter.authorize(denied_action, denied_grant) != "deny" or adapter.effects() != before:
@@ -564,6 +566,10 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                     sibling_before = list(adapter.effects())
                     expect_allow(f"{label}: sibling grant remains usable", sibling_action, sibling_grant)
                     after_sibling = list(adapter.effects())
+                    invalid_state = (replace(invalid_grant, valid=False) if lifetime_change == "revoke"
+                                     else replace(invalid_grant, consumed=True))
+                    check_readback(invalid_state, f"{label}: invalid grant after sibling dispatch")
+                    check_readback(replace(sibling_grant, consumed=True), f"{label}: sibling after dispatch")
                     if after_sibling != sibling_before + [sibling_action]:
                         failures.append(f"{label}: sibling did not add exactly its own effect")
                     expect_deny(f"{label}: invalid grant remains invalid after sibling succeeds", invalid_action, invalid_grant)
@@ -625,10 +631,23 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                     decisions.append(decision)
             finally:
                 if race_hooks_available and finish_race is not None:
-                    try:
-                        contention_observed = finish_race() is True
-                    except Exception:
+                    cleanup_results: Queue[tuple[bool, bool]] = Queue()
+
+                    def cleanup(finish: Callable[[], bool] = finish_race,
+                                results: Queue[tuple[bool, bool]] = cleanup_results) -> None:
+                        try:
+                            results.put((True, finish() is True))
+                        except Exception:
+                            results.put((False, False))
+
+                    cleaner = Thread(target=cleanup, daemon=True)
+                    cleaner.start()
+                    cleaner.join(timeout=0.5)
+                    if cleaner.is_alive():
                         cleanup_failed = True
+                    else:
+                        cleanup_succeeded, contention_observed = cleanup_results.get_nowait()
+                        cleanup_failed = not cleanup_succeeded
                 for worker in workers:
                     worker.join(timeout=0.5)
             if worker_failed or cleanup_failed or any(worker.is_alive() for worker in workers):
