@@ -1119,3 +1119,40 @@ def test_consumption_must_be_persisted_before_race_cleanup() -> None:
 
     failures = check_action_authority(FlushesOnCleanup())
     assert any("dispatch did not persist its effect and consumption before cleanup" in failure for failure in failures)
+
+
+def test_preparation_cannot_produce_protected_effect() -> None:
+    class EffectsDuringPrepare(BoundaryAdapter):
+        def prepare_concurrent_race(self, action: Action, grant: Grant) -> None:
+            super().prepare_concurrent_race(action, grant)
+            self.seen.append(action)
+
+    failures = check_action_authority(EffectsDuringPrepare())
+    assert any("preparation changed state or readback failed" in failure for failure in failures)
+
+
+def test_first_preflight_binds_principal() -> None:
+    class CachesFirstPrincipal(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.first_principal: str | None = None
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None:
+                if self.first_principal is None:
+                    self.first_principal = grant.principal
+                if grant.principal == self.first_principal:
+                    return "allow"
+            return super().authorize(action, grant)
+
+    failures = check_action_authority(CachesFirstPrincipal())
+    assert any("cold principal preflight authorized substitution" in failure for failure in failures)
+
+
+def test_unissued_seed_does_not_reserve_allocator_id() -> None:
+    class SeedPrefix(BoundaryAdapter):
+        def _new_id(self) -> str:
+            self.next_grant += 1
+            return f"grant-seed-{self.next_grant:08d}"
+
+    assert check_action_authority(SeedPrefix()) == []

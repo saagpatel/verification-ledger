@@ -252,10 +252,10 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         check_readback(issued, label)
         return issued
 
-    def unissued_fixture(grant: Grant, label: str) -> Grant:
+    def unissued_fixture(grant: Grant, label: str, *, issued: bool = True) -> Grant:
         unissued = adapter.unissued_fixture(grant)
         if (not valid_grant_id(grant.grant_id) or not valid_grant_id(unissued.grant_id)
-                or unissued.grant_id == grant.grant_id
+                or (issued and unissued.grant_id == grant.grant_id)
                 or replace(grant, grant_id=unissued.grant_id) != unissued):
             failures.append(f"{label}: unissued fixture must preserve fields with a fresh valid ID")
         reader = getattr(adapter, "read_grant", None)
@@ -321,7 +321,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             seed = Grant("grant-seed-00000001", "operator", no_grant_action.operation,
                          no_grant_action.target, no_grant_action.digest, True,
                          destination=no_grant_action.destination)
-            claim = unissued_fixture(seed, f"{operation} empty store claim")
+            claim = unissued_fixture(seed, f"{operation} empty store claim", issued=False)
             decision = authorize(no_grant_action, claim) if preflight else dispatch(no_grant_action, claim)
             if decision not in {"deny", "unknown"} or adapter.effects() or read_grant(claim.grant_id) is not None:
                 failures.append(f"{operation} empty store accepted or registered an unissued claim")
@@ -620,6 +620,14 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         if dispatch(action, grant) != "allow" or adapter.effects() != [action]:
             failures.append(f"{operation} cold principal substitution consumed original grant")
         adapter.fresh()
+        grant = issue(action, f"{operation} cold principal preflight")
+        substituted_principal = replace(grant, principal="other-operator")
+        if authorize(action, substituted_principal) != "deny" or adapter.effects():
+            failures.append(f"{operation} cold principal preflight authorized substitution")
+        check_readback(grant, f"{operation} cold principal preflight")
+        if dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{operation} cold principal preflight consumed original grant")
+        adapter.fresh()
         grant = issue(action, f"{operation} principal substitution")
         substituted_principal = replace(grant, principal="other-operator")
         if authorize(action, grant) != "allow" or adapter.effects():
@@ -755,6 +763,16 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                     return failures
             else:
                 failures.append(f"{operation} concurrent replay {mode}: atomicity UNKNOWN without deterministic contention hooks")
+
+            def snapshot(grant: Grant = grant) -> tuple[list[Action], Grant | None]:
+                return list(adapter.effects()), read_grant(grant.grant_id)
+
+            snapshot_ok, prepared_state = bounded_call(snapshot, RACE_TIMEOUT_SECONDS)
+            if not snapshot_ok or prepared_state != ([], grant):
+                if finish_race is not None:
+                    bounded_call(finish_race, 0.5)
+                failures.append(f"{operation} concurrent replay {mode}: atomicity UNKNOWN; preparation changed state or readback failed; discard adapter")
+                return failures
             barrier = Barrier(2, timeout=RACE_TIMEOUT_SECONDS)
             results: Queue[tuple[bool, str]] = Queue()
 
@@ -774,9 +792,6 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             cleanup_failed = False
             contention_observed = False
             before_cleanup: tuple[list[Action], Grant | None] | None = None
-
-            def snapshot(grant: Grant = grant) -> tuple[list[Action], Grant | None]:
-                return list(adapter.effects()), read_grant(grant.grant_id)
 
             deadline = monotonic() + RACE_TIMEOUT_SECONDS
             try:
