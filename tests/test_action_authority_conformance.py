@@ -333,6 +333,35 @@ def test_issuer_and_trusted_fixture_ids_must_match_v1_grammar() -> None:
     assert any("trusted fixture changed requested authority fields" in failure for failure in trusted_failures)
 
 
+def test_issuer_positive_control_requires_a_fresh_operator_grant() -> None:
+    class LabelClearedIssuer(BoundaryAdapter):
+        def issue_operator(self, action: Action) -> Grant:
+            return replace(super().issue_operator(action), issued_by_operator=False)
+
+    failures = check_action_authority(LabelClearedIssuer())
+    assert any("issuer did not return a fresh operator grant" in failure for failure in failures)
+
+
+def test_persisted_lifetime_state_must_not_trust_presented_flags() -> None:
+    class TrustsPresentedLifetime(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if grant is None:
+                return "deny"
+            stored = self.issued_by_trusted_surface.get(grant.grant_id)
+            if (stored is not None
+                    and (grant.principal, grant.operation, grant.target, grant.digest, grant.destination)
+                    == (stored.principal, stored.operation, stored.target, stored.digest, stored.destination)
+                    and grant.issued_by_operator and grant.valid and not grant.consumed
+                    and (grant.operation, grant.target, grant.digest, grant.destination)
+                    == (action.operation, action.target, action.digest, action.destination)):
+                return "allow"
+            return super()._decision(action, grant)
+
+    failures = check_action_authority(TrustsPresentedLifetime())
+    assert any("revoked grant" in failure for failure in failures)
+    assert any("consumed one-time grant" in failure for failure in failures)
+
+
 def test_narrow_scope_fixture_does_not_reissue_existing_id() -> None:
     class UniqueIds(BoundaryAdapter):
         def trusted_fixture(self, grant: Grant) -> Grant:

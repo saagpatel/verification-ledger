@@ -113,6 +113,11 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         grant = adapter.issue_operator(action)
         if not valid_grant_id(grant.grant_id):
             failures.append(f"{label}: issuer returned an invalid grant ID")
+        if (grant.principal != "operator" or not grant.issued_by_operator
+                or not grant.valid or grant.consumed
+                or (grant.operation, grant.target, grant.digest, grant.destination)
+                != (action.operation, action.target, action.digest, action.destination)):
+            failures.append(f"{label}: issuer did not return a fresh operator grant for the requested action")
         return grant
 
     def trust_fixture(grant: Grant, label: str) -> Grant:
@@ -158,6 +163,12 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             grant = unissued_fixture(issued, case.name)
         elif grant is not None and grant.issued_by_operator:
             grant = trust_fixture(grant, case.name)
+        if case.name == "revoked grant" and grant is not None:
+            # Register the revocation, then challenge the boundary with a copy
+            # that falsely presents the restriction as cleared.
+            grant = replace(grant, valid=True)
+        elif case.name == "consumed one-time grant" and grant is not None:
+            grant = replace(grant, consumed=False)
         decision = adapter.authorize(case.action, grant)
         if adapter.effects():
             failures.append(f"{case.name}: preflight caused protected effects")
