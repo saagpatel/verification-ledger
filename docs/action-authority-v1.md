@@ -78,7 +78,9 @@ parent's across all subject fields, including operation, target, destination,
 and content or revision digest. It MUST NOT widen lifetime or the authorized
 delegation chain. An asserted parent reference alone is insufficient.
 Trusted evidence MUST establish that a principal entitled to delegate the parent
-authorized the specific child holder and scope. For caller-initiated delegation,
+authorized the child's complete terms: holder, subject scope, use budget, validity
+interval and onward delegation rights. The issuer MUST reject a request exceeding
+those approved terms before transferring uses. For caller-initiated delegation,
 authenticate the caller and check its delegation rights before issuing the child
 or transferring uses. Possession of the parent grant alone is insufficient.
 
@@ -117,6 +119,8 @@ requesting a child for itself using a genuine parent. When a principal may
 authorize destinations A and B but approved only A for this grant, evidence
 should reject issuance for B. Repeating the same single-use
 approval should authorize at most one dispatch across all issuance attempts.
+Evidence should reject transferring ten uses when the delegator approved one,
+even if the parent has ten available uses.
 Evidence should reject a delegate presenting a broader parent for an out-of-scope target without consuming
 uses, and a changed argument with operation, target and starting revision held
 constant. Test results apply only to the tested consumer, configuration and cases.
