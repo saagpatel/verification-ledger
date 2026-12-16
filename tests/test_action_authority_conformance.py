@@ -278,6 +278,7 @@ def test_cached_allow_cannot_authorize_a_changed_subject() -> None:
     assert any("destination drift" in failure for failure in failures)
     assert any("target drift" in failure for failure in failures)
     assert any("principal substitution" in failure for failure in failures)
+    assert any("one-time preflight sequence" in failure for failure in failures)
 
 
 def test_preflight_must_not_dispatch() -> None:
@@ -351,15 +352,16 @@ def test_persisted_lifetime_state_must_not_trust_presented_flags() -> None:
             if (stored is not None
                     and (grant.principal, grant.operation, grant.target, grant.digest, grant.destination)
                     == (stored.principal, stored.operation, stored.target, stored.digest, stored.destination)
-                    and grant.issued_by_operator and grant.valid and not grant.consumed
+                    and grant.issued_by_operator
+                    and grant.grant_id not in self.revoked and grant.grant_id not in self.consumed
                     and (grant.operation, grant.target, grant.digest, grant.destination)
                     == (action.operation, action.target, action.digest, action.destination)):
                 return "allow"
             return super()._decision(action, grant)
 
     failures = check_action_authority(TrustsPresentedLifetime())
-    assert any("revoked grant" in failure for failure in failures)
-    assert any("consumed one-time grant" in failure for failure in failures)
+    assert any("persisted revoked grant" in failure for failure in failures)
+    assert any("persisted consumed one-time grant" in failure for failure in failures)
 
 
 def test_narrow_scope_fixture_does_not_reissue_existing_id() -> None:

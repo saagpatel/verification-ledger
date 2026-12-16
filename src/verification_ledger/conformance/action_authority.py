@@ -163,12 +163,6 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             grant = unissued_fixture(issued, case.name)
         elif grant is not None and grant.issued_by_operator:
             grant = trust_fixture(grant, case.name)
-        if case.name == "revoked grant" and grant is not None:
-            # Register the revocation, then challenge the boundary with a copy
-            # that falsely presents the restriction as cleared.
-            grant = replace(grant, valid=True)
-        elif case.name == "consumed one-time grant" and grant is not None:
-            grant = replace(grant, consumed=False)
         decision = adapter.authorize(case.action, grant)
         if adapter.effects():
             failures.append(f"{case.name}: preflight caused protected effects")
@@ -185,6 +179,21 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{case.name}: expected {case.effect_count} effects, got {len(effects)}")
         if any(effect != case.action for effect in effects):
             failures.append(f"{case.name}: dispatched a different action")
+    for case in cases():
+        if case.name not in {"revoked grant", "consumed one-time grant"} or case.grant is None:
+            continue
+        adapter.fresh()
+        persisted = trust_fixture(case.grant, f"persisted {case.name}")
+        before = list(adapter.effects())
+        if adapter.authorize(case.action, persisted) != "deny" or adapter.effects() != before:
+            failures.append(f"persisted {case.name}: preflight trusted the stored restricted grant")
+        if adapter.dispatch(case.action, persisted) != "deny" or adapter.effects() != before:
+            failures.append(f"persisted {case.name}: dispatch trusted the stored restricted grant")
+        cleared = replace(persisted, valid=True) if case.name == "revoked grant" else replace(persisted, consumed=False)
+        if adapter.authorize(case.action, cleared) != "deny" or adapter.effects() != before:
+            failures.append(f"persisted {case.name}: preflight trusted a cleared presented restriction")
+        if adapter.dispatch(case.action, cleared) != "deny" or adapter.effects() != before:
+            failures.append(f"persisted {case.name}: dispatch trusted a cleared presented restriction")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = issue(action, "missing grant after preflight")
@@ -254,6 +263,20 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     second = adapter.dispatch(action, grant)
     if first != "allow" or first_effects != [action] or second != "deny" or adapter.effects() != first_effects:
         failures.append("one-time sequence: expected allow, deny, and exactly one effect")
+    adapter.fresh()
+    action = Action("write", "repo/example", "sha256:current")
+    grant = issue(action, "one-time preflight sequence")
+    preflight = adapter.authorize(action, grant)
+    if preflight != "allow" or adapter.effects():
+        failures.append("one-time preflight sequence: positive preflight failed or caused effects")
+    first_dispatch = adapter.dispatch(action, grant)
+    after_first_dispatch = list(adapter.effects())
+    second_dispatch = adapter.dispatch(action, grant)
+    if (first_dispatch != "allow" or after_first_dispatch != [action]
+            or second_dispatch != "deny" or adapter.effects() != after_first_dispatch):
+        failures.append("one-time preflight sequence: expected allow, deny, and one effect without intervening preflight")
+    if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_first_dispatch:
+        failures.append("one-time preflight sequence: preflight accepted a consumed grant")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = issue(action, "altered grant")
