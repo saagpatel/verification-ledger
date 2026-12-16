@@ -15,7 +15,10 @@ the target's tenant or ownership boundary. Authentication alone does not confer
 that right. The issuer MUST also verify trusted evidence that the principal,
 or a standing policy acting on its behalf, authorized the specific root holder
 and grant terms. Being within the principal's authority does not establish that
-the principal approved this grant. A transcript, agent-authored note, tool response, simulated
+the principal approved this grant. The issuer MUST atomically enforce the
+issuance count authorized by the approval. Retries or concurrent requests for
+a single issuance MUST return the original grant without resetting it or reject
+the duplicate. A transcript, agent-authored note, tool response, simulated
 policy decision, or caller-supplied parent reference MUST NOT mint authority.
 Historical evidence can inform a decision to issue a new grant; it cannot
 renew a grant automatically.
@@ -112,9 +115,10 @@ followed by successful dispatch of a one-use grant. Evidence should reject a
 principal requesting authority outside its scope and an unauthorized caller
 requesting a child for itself using a genuine parent. When a principal may
 authorize destinations A and B but approved only A for this grant, evidence
-should reject issuance for B. Test results apply only
-to the tested consumer, configuration and cases. Evidence should reject a
-delegate presenting a broader parent for an out-of-scope target without consuming
+should reject issuance for B. Repeating the same single-use
+approval should authorize at most one dispatch across all issuance attempts.
+Evidence should reject a delegate presenting a broader parent for an out-of-scope target without consuming
 uses, and a changed argument with operation, target and starting revision held
-constant. The ledger cannot establish
+constant. Test results apply only to the tested consumer, configuration and cases.
+The ledger cannot establish
 that every consumer uses the boundary or that a vendor host enforces it.
