@@ -316,6 +316,15 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         no_grant_decision = dispatch(no_grant_action, None)
         if no_grant_decision not in {"deny", "unknown"} or adapter.effects():
             failures.append(f"direct {operation} missing-grant dispatch before preflight was not denied without effects")
+        for preflight in (True, False):
+            adapter.fresh()
+            grant = issue(no_grant_action, f"{operation} absent presented grant")
+            decision = authorize(no_grant_action, None) if preflight else dispatch(no_grant_action, None)
+            if decision not in {"deny", "unknown"} or adapter.effects():
+                failures.append(f"{operation} absent presented grant selected stored authority")
+            check_readback(grant, f"{operation} absent presented grant")
+            if dispatch(no_grant_action, grant) != "allow" or adapter.effects() != [no_grant_action]:
+                failures.append(f"{operation} absent presented grant consumed the genuine grant")
 
     for case in cases():
         adapter.fresh()
@@ -721,6 +730,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             if prepare_race is not None and finish_race is not None:
                 prepared, _ = bounded_call(partial(prepare_race, action, grant), RACE_TIMEOUT_SECONDS)
                 if not prepared:
+                    # Finish must cancel a partially completed or still running prepare.
+                    bounded_call(finish_race, 0.5)
                     failures.append(f"{operation} concurrent replay {mode}: atomicity UNKNOWN; discard adapter after preparation failure")
                     return failures
             else:

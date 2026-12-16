@@ -57,7 +57,9 @@ contention was observed. A barrier before dispatch alone is insufficient.
 Missing hooks or false evidence leave atomicity unknown and do not pass this
 dimension. Workers and cleanup have bounded waits; on worker or cleanup
 failure the suite returns and the caller must discard the adapter. Hooks must
-release their own waits promptly. The adapter supplies a synthetic trusted-issuance fixture
+release their own waits promptly. Finish must also safely cancel a partial or
+still running prepare, preventing it from arming new waits after cancellation.
+The adapter supplies a synthetic trusted-issuance fixture
 through its out-of-band test hook. It also supplies an agent claim with the same
 visible authority fields and an asserted issuer label. That claim must fail
 because its grant ID was never issued by the trusted fixture. A store or
@@ -109,7 +111,9 @@ does not fall within `allowed`). Trusted fixtures must preserve every
 requested authority field; only the synthetic grant ID may be substituted.
 The independent `read_grant(id)` readback must match each issued or trusted
 fixture and its stored state after revocation or consumption. Unissued IDs
-must be absent from the store.
+must be absent from the store. Sequential preflight preserves stored state;
+dispatch preserves it on denial or unknown and consumes it on allow. Concurrent
+dispatch is checked as an aggregate transition after both workers finish.
 It does not establish parent-grant lineage or authenticate the
 delegating principal. Real delegation lineage must be tested by source-specific
 probes at the system that issues and validates those grants.

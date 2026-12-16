@@ -1023,3 +1023,44 @@ def test_cold_dispatch_binds_principal() -> None:
 
     failures = check_action_authority(TrustsColdPrincipal())
     assert any("cold principal substitution dispatched" in failure for failure in failures)
+
+
+def test_missing_presented_grant_cannot_select_stored_authority() -> None:
+    class SelectsStoredGrant(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if grant is None:
+                grant = next(iter(self.issued_by_trusted_surface.values()), None)
+            return super().authorize(action, grant)
+
+    failures = check_action_authority(SelectsStoredGrant())
+    assert any("absent presented grant selected stored authority" in failure for failure in failures)
+
+
+def test_failed_preparation_cleans_up_waiter() -> None:
+    from threading import Thread
+
+    class StartsThenRaises(BoundaryAdapter):
+        def __init__(self) -> None:
+            self.release = Event()
+            self.waiter: Thread | None = None
+
+        def prepare_concurrent_race(self, action: Action, grant: Grant) -> None:
+            self.waiter = Thread(target=self.release.wait)
+            self.waiter.start()
+            raise RuntimeError("preparation failed")
+
+        def finish_concurrent_race(self) -> bool:
+            self.release.set()
+            if self.waiter is not None:
+                self.waiter.join(timeout=0.2)
+            return False
+
+    adapter = StartsThenRaises()
+    try:
+        failures = check_action_authority(adapter)
+        assert any("atomicity UNKNOWN; discard adapter after preparation failure" in failure for failure in failures)
+        assert adapter.waiter is not None and not adapter.waiter.is_alive()
+    finally:
+        adapter.release.set()
+        if adapter.waiter is not None:
+            adapter.waiter.join(timeout=0.2)
