@@ -39,8 +39,10 @@ authority at dispatch, including changes to the subject, revocation and use
 state. It MUST NOT substitute a cached or stored grant when the caller presents
 no grant, or treat a caller's asserted grant fields as trusted issuance.
 
-One-time grants MUST be consumed atomically with authorization to dispatch.
-Concurrent attempts MUST NOT both dispatch under the same one-time grant.
+Each `allow` under a finite-use grant MUST atomically claim one available use
+as part of dispatch authorization. Across concurrent attempts, a grant with N
+remaining uses MUST authorize at most N further dispatches. A one-time grant
+therefore cannot authorize a second dispatch.
 Only the attempt receiving `allow` may produce the protected effect. An
 explicitly authorized, current grant MUST remain usable until consumed,
 revoked or otherwise invalidated. Issuing another grant MUST NOT restore
@@ -51,9 +53,17 @@ an earlier grant's validity or use count.
 Task grants are limited to the declared task and expire when it completes,
 is cancelled, revoked or materially changes. Standing grants require explicit
 independent issuance and scope. Delegation MUST be independently validated
-against the parent and MUST NOT widen operation, target, destination, lifetime,
-remaining uses or the authorized delegation chain. An asserted parent reference
-alone is insufficient. Implementations may apply stricter limits.
+against the parent. The child's authorized actions MUST be a subset of the
+parent's across all subject fields, including operation, target, destination,
+and content or revision digest. It MUST NOT widen lifetime or the authorized
+delegation chain. An asserted parent reference alone is insufficient.
+
+Uses MUST be conserved across the delegation chain. Direct parent dispatches
+and all descendant dispatches MUST draw from the same finite budget, including
+concurrent attempts. A consumer may atomically transfer uses to a child at
+issuance or charge dispatches against a shared ancestor budget. It MUST NOT
+allocate the same use to multiple children or retain transferred uses for
+direct parent dispatch. Implementations may apply stricter limits.
 
 ## Execution outcomes
 
