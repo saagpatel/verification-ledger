@@ -22,12 +22,17 @@ explicit target scope, content or revision digest, destination when relevant,
 validity interval, delegation limits, and remaining uses. A send requires an
 explicit nonblank destination. The consumer MUST compare the action actually
 dispatched with the current grant, including its destination and digest.
+Every effect-determining argument MUST match an issued value or fall within an
+explicitly authorized range. A starting revision digest binds the proposed
+change only if it also covers those arguments; otherwise bind them separately.
 Scope comparisons MUST respect target boundaries; a shared textual prefix
 alone does not establish containment.
 
 The consumer MUST independently authenticate the dispatching identity and
-verify that it is the grant's intended holder or an explicitly authorized
-delegate. Possession of a genuine grant alone does not establish holder identity.
+identify the effective grant issued to that identity. A delegate MUST dispatch
+under its own grant's scope, lifetime and use budget, together with all ancestor
+restrictions. It MUST NOT exercise a broader parent grant directly. Possession
+of a genuine grant alone does not establish holder identity.
 Version 1 does not define bearer grants.
 
 ## Decisions and dispatch
@@ -103,5 +108,8 @@ attempting dispatch after its parent is revoked, plus a successful preflight
 followed by successful dispatch of a one-use grant. Evidence should reject a
 principal requesting authority outside its scope and an unauthorized caller
 requesting a child for itself using a genuine parent. Test results apply only
-to the tested consumer, configuration and cases. The ledger cannot establish
+to the tested consumer, configuration and cases. Evidence should reject a
+delegate presenting a broader parent for an out-of-scope target without consuming
+uses, and a changed argument with operation, target and starting revision held
+constant. The ledger cannot establish
 that every consumer uses the boundary or that a vendor host enforces it.
