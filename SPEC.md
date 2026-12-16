@@ -270,8 +270,8 @@ bridge-db, which is stricter than the reference — is in
 
 The complementary action-boundary contract is versioned separately in
 [`docs/action-authority-v1.md`](docs/action-authority-v1.md). The ledger contract
-continues to govern stored records; the action contract describes how an
-adopting consumer tests permission at dispatch.
+continues to govern stored records; the action contract defines requirements
+for an adopting consumer at dispatch.
 
 - **This is a ledger, not an orchestrator.** It records and governs coordination
   state. It does not dispatch agents, run tasks, or schedule work.
