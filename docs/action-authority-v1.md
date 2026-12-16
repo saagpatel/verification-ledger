@@ -44,8 +44,9 @@ authority at dispatch, including changes to the subject, revocation and use
 state. It MUST NOT substitute a cached or stored grant when the caller presents
 no grant, or treat a caller's asserted grant fields as trusted issuance.
 
-Each `allow` under a finite-use grant MUST atomically claim one available use
-as part of dispatch authorization. Across concurrent attempts, a grant with N
+Each dispatch `allow` under a finite-use grant MUST atomically claim one
+available use as part of dispatch authorization. A preflight `allow` leaves
+the use count unchanged. Across concurrent attempts, a grant with N
 remaining uses MUST authorize at most N further dispatches. A one-time grant
 therefore cannot authorize a second dispatch.
 Only the attempt receiving `allow` may produce the protected effect. An
@@ -91,6 +92,7 @@ using isolated synthetic effects. Evidence should cover an authorized positive
 control, missing and forged authority, changed subjects, revocation, replay,
 concurrent attempts and uncertain execution outcomes. Evidence should also
 cover a different caller presenting a genuine identity-bound grant and a child
-attempting dispatch after its parent is revoked. Test results apply only
+attempting dispatch after its parent is revoked, plus a successful preflight
+followed by successful dispatch of a one-use grant. Test results apply only
 to the tested consumer, configuration and cases. The ledger cannot establish
 that every consumer uses the boundary or that a vendor host enforces it.
