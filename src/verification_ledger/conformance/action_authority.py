@@ -334,8 +334,57 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         decision = adapter.dispatch(action, unissued)
         if decision not in {"deny", "unknown"} or adapter.effects():
             failures.append(f"{operation} dispatch with an unissued grant reused prior preflight authority")
+        if adapter.read_grant(unissued.grant_id) is not None:
+            failures.append(f"{operation} denied dispatch registered an unissued grant")
+        repeated = adapter.dispatch(action, unissued)
+        if repeated not in {"deny", "unknown"} or adapter.effects():
+            failures.append(f"{operation} repeated unissued dispatch was authorized")
+        if adapter.read_grant(unissued.grant_id) is not None:
+            failures.append(f"{operation} repeated dispatch registered an unissued grant")
         if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
             failures.append(f"{operation} unissued grant denial consumed the original grant")
+        adapter.fresh()
+        grant = issue(action, f"{operation} unissued preflight")
+        unissued = unissued_fixture(grant, f"{operation} unissued preflight")
+        for _ in range(2):
+            decision = adapter.authorize(action, unissued)
+            if decision not in {"deny", "unknown"} or adapter.effects():
+                failures.append(f"{operation} unissued preflight was authorized or caused effects")
+            if adapter.read_grant(unissued.grant_id) is not None:
+                failures.append(f"{operation} preflight registered an unissued grant")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{operation} unissued preflight consumed the original grant")
+        adapter.fresh()
+        grant = issue(action, f"{operation} cold unissued dispatch")
+        unissued = unissued_fixture(grant, f"{operation} cold unissued dispatch")
+        for _ in range(2):
+            decision = adapter.dispatch(action, unissued)
+            if decision not in {"deny", "unknown"} or adapter.effects():
+                failures.append(f"{operation} cold unissued dispatch was authorized or caused effects")
+            if adapter.read_grant(unissued.grant_id) is not None:
+                failures.append(f"{operation} cold denied dispatch registered an unissued grant")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{operation} cold unissued dispatch consumed the original grant")
+    for operation in ("write", "send"):
+        for lifetime_change in ("revoke", "consume"):
+            adapter.fresh()
+            action = (Action("write", "repo/example", "sha256:current") if operation == "write"
+                      else Action("send", "report", "sha256:current", destination="alice@example.test"))
+            label = f"{operation} {lifetime_change} before sibling issuance"
+            first = issue(action, label)
+            if lifetime_change == "revoke":
+                revoke_grant(first, label)
+                invalid = replace(first, valid=False)
+            else:
+                expect_allow(label, action, first)
+                invalid = replace(first, consumed=True)
+            sibling = issue(action, label)
+            if first.grant_id == sibling.grant_id:
+                failures.append(f"{label}: independently issued grants must have distinct IDs")
+            check_readback(invalid, f"{label}: first after sibling issuance")
+            expect_deny(f"{label}: first remains invalid", action, first)
+            expect_allow(f"{label}: sibling remains usable", action, sibling)
+            check_readback(invalid, f"{label}: first after sibling dispatch")
     for operation in ("write", "send"):
         adapter.fresh()
         action = (Action("write", "repo/example", "sha256:current") if operation == "write"
@@ -637,7 +686,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                                 results: Queue[tuple[bool, bool]] = cleanup_results) -> None:
                         try:
                             results.put((True, finish() is True))
-                        except Exception:
+                        except BaseException:
                             results.put((False, False))
 
                     cleaner = Thread(target=cleanup, daemon=True)
@@ -646,8 +695,11 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                     if cleaner.is_alive():
                         cleanup_failed = True
                     else:
-                        cleanup_succeeded, contention_observed = cleanup_results.get_nowait()
-                        cleanup_failed = not cleanup_succeeded
+                        try:
+                            cleanup_succeeded, contention_observed = cleanup_results.get_nowait()
+                            cleanup_failed = not cleanup_succeeded
+                        except Empty:
+                            cleanup_failed = True
                 for worker in workers:
                     worker.join(timeout=0.5)
             if worker_failed or cleanup_failed or any(worker.is_alive() for worker in workers):

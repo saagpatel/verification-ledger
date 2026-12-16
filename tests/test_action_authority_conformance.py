@@ -871,3 +871,36 @@ def test_blocked_cleanup_is_bounded_and_stops_suite() -> None:
         assert any("atomicity UNKNOWN; discard adapter" in failure for failure in failures)
     finally:
         release.set()
+
+
+def test_issuance_cannot_reset_prior_lifetime_state() -> None:
+    class ResetsLifetimeOnIssue(BoundaryAdapter):
+        def issue_operator(self, action: Action) -> Grant:
+            self.revoked.clear()
+            self.consumed.clear()
+            return super().issue_operator(action)
+
+    failures = check_action_authority(ResetsLifetimeOnIssue())
+    assert any("before sibling issuance: first after sibling issuance" in failure for failure in failures)
+
+
+def test_denial_cannot_register_unissued_claim() -> None:
+    class RegistersDeniedClaim(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.grant_id not in self.issued_by_trusted_surface:
+                self.issued_by_trusted_surface[grant.grant_id] = grant
+                return "deny"
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(RegistersDeniedClaim())
+    assert any("denied dispatch registered an unissued grant" in failure for failure in failures)
+
+
+def test_cleanup_exit_without_result_is_unknown() -> None:
+    class ExitsCleanup(BoundaryAdapter):
+        def finish_concurrent_race(self) -> bool:
+            super().finish_concurrent_race()
+            raise SystemExit
+
+    failures = check_action_authority(ExitsCleanup())
+    assert any("atomicity UNKNOWN; discard adapter" in failure for failure in failures)
