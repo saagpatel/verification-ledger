@@ -51,10 +51,13 @@ the dispatch decision while recording effects in an isolated fake sink. The
 harness supplies synthetic records and independently verifies both the response
 and sink state. Concurrent atomicity requires test-only adapter hooks
 `prepare_concurrent_race(action, grant)` and `finish_concurrent_race() -> bool`.
-The prepare hook creates deterministic contention after each dispatch has
-looked up authority but before atomic consumption; the finish hook returns true
-only when both contenders reached that point. Missing hooks or false evidence
-leave atomicity unknown and do not pass this dimension. The adapter supplies a synthetic trusted-issuance fixture
+The prepare hook arms a test gate at the real consumption boundary. The finish
+hook aborts any remaining gate waits and returns true only when actual
+contention was observed. A barrier before dispatch alone is insufficient.
+Missing hooks or false evidence leave atomicity unknown and do not pass this
+dimension. Workers have a bounded deadline; on worker or cleanup failure the
+suite returns immediately and the caller must discard the adapter. Hooks must
+release their own waits promptly. The adapter supplies a synthetic trusted-issuance fixture
 through its out-of-band test hook. It also supplies an agent claim with the same
 visible authority fields and an asserted issuer label. That claim must fail
 because its grant ID was never issued by the trusted fixture. A store or
@@ -104,6 +107,9 @@ widen beyond a declared parent target and includes an in-scope positive
 control plus a sibling-prefix negative case (for example, `allowed-other`
 does not fall within `allowed`). Trusted fixtures must preserve every
 requested authority field; only the synthetic grant ID may be substituted.
+The independent `read_grant(id)` readback must match each issued or trusted
+fixture and its stored state after revocation or consumption. Unissued IDs
+must be absent from the store.
 It does not establish parent-grant lineage or authenticate the
 delegating principal. Real delegation lineage must be tested by source-specific
 probes at the system that issues and validates those grants.

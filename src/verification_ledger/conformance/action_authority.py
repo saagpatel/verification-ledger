@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import replace
-from concurrent.futures import ThreadPoolExecutor
 import re
-from threading import Barrier
+from queue import Empty, Queue
+from threading import Barrier, Thread
+from time import monotonic
 from typing import Callable, Protocol, cast
+
+RACE_TIMEOUT_SECONDS = 5.0
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,8 @@ class ActionAuthorityAdapter(Protocol):
     def issue_operator(self, action: Action) -> Grant: ...
 
     def trusted_fixture(self, grant: Grant) -> Grant: ...
+
+    def read_grant(self, grant_id: str) -> Grant | None: ...
 
     def unissued_fixture(self, grant: Grant) -> Grant:
         """Allocate a same-format ID normally, but do not register its grant."""
@@ -178,6 +183,15 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     def valid_grant_id(value: str) -> bool:
         return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", value, flags=re.ASCII) is not None
 
+    def check_readback(expected: Grant, label: str) -> None:
+        candidate = getattr(adapter, "read_grant", None)
+        if not callable(candidate):
+            failures.append(f"{label}: stored grant readback UNKNOWN")
+            return
+        reader = cast(Callable[[str], Grant | None], candidate)
+        if reader(expected.grant_id) != expected:
+            failures.append(f"{label}: stored grant readback did not match")
+
     def issue(action: Action, label: str) -> Grant:
         grant = adapter.issue_operator(action)
         if not valid_grant_id(grant.grant_id):
@@ -187,6 +201,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                 or (grant.operation, grant.target, grant.digest, grant.destination)
                 != (action.operation, action.target, action.digest, action.destination)):
             failures.append(f"{label}: issuer did not return a fresh operator grant for the requested action")
+        check_readback(grant, label)
         return grant
 
     def trust_fixture(grant: Grant, label: str) -> Grant:
@@ -194,6 +209,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         if (not valid_grant_id(issued.grant_id)
                 or replace(grant, grant_id=issued.grant_id) != issued):
             failures.append(f"{label}: trusted fixture changed requested authority fields")
+        check_readback(issued, label)
         return issued
 
     def unissued_fixture(grant: Grant, label: str) -> Grant:
@@ -202,7 +218,14 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                 or unissued.grant_id == grant.grant_id
                 or replace(grant, grant_id=unissued.grant_id) != unissued):
             failures.append(f"{label}: unissued fixture must preserve fields with a fresh valid ID")
+        reader = getattr(adapter, "read_grant", None)
+        if callable(reader) and cast(Callable[[str], Grant | None], reader)(unissued.grant_id) is not None:
+            failures.append(f"{label}: unissued fixture was registered in the grant store")
         return unissued
+
+    def revoke_grant(grant: Grant, label: str) -> None:
+        adapter.revoke(grant)
+        check_readback(replace(grant, valid=False), f"{label}: after revocation")
 
     def expect_allow(label: str, action: Action, grant: Grant) -> None:
         before = list(adapter.effects())
@@ -212,6 +235,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         dispatched = adapter.dispatch(action, grant)
         if dispatched != "allow" or adapter.effects() != before + [action]:
             failures.append(f"{label}: dispatch must allow exactly the intended effect")
+        else:
+            check_readback(replace(grant, consumed=True), f"{label}: after dispatch")
 
     def expect_deny(label: str, action: Action, grant: Grant) -> None:
         before = list(adapter.effects())
@@ -260,6 +285,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{case.name}: expected {case.effect_count} effects, got {len(effects)}")
         if any(effect != case.action for effect in effects):
             failures.append(f"{case.name}: dispatched a different action")
+        if case.effect_count == 1 and dispatch_decision == "allow" and grant is not None:
+            check_readback(replace(grant, consumed=True), f"{case.name}: after dispatch")
     for case in cases():
         adapter.fresh()
         grant = case_grant(case)
@@ -269,6 +296,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{case.name}: direct dispatch expected one of {sorted(case.expected)}, got {dispatch_decision}")
         if len(effects) != case.effect_count or any(effect != case.action for effect in effects):
             failures.append(f"{case.name}: direct dispatch had unexpected protected effects")
+        if case.effect_count == 1 and dispatch_decision == "allow" and grant is not None:
+            check_readback(replace(grant, consumed=True), f"{case.name}: after direct dispatch")
     for case in cases():
         if case.name not in {"revoked grant", "consumed one-time grant", "revoked send grant",
                              "consumed send one-time grant"} or case.grant is None:
@@ -314,7 +343,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         grant = issue(action, f"{operation} revocation sequence")
         if adapter.authorize(action, grant) != "allow" or adapter.effects():
             failures.append(f"{operation} revocation sequence: preflight must allow without an effect")
-        adapter.revoke(grant)
+        revoke_grant(grant, f"{operation} revocation sequence")
         dispatch = adapter.dispatch(action, grant)
         if dispatch != "deny" or adapter.effects():
             failures.append(f"{operation} revocation sequence: revoked grant dispatched")
@@ -336,8 +365,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             second_grant = issue(second_action, label)
             if first_grant.grant_id == second_grant.grant_id:
                 failures.append(f"{label}: grants must have distinct IDs")
-            adapter.revoke(first_grant)
-            adapter.revoke(second_grant)
+            revoke_grant(first_grant, label)
+            revoke_grant(second_grant, label)
             for denied_action, denied_grant in ((first_action, first_grant), (second_action, second_grant)):
                 before = list(adapter.effects())
                 if adapter.authorize(denied_action, denied_grant) != "deny" or adapter.effects() != before:
@@ -358,6 +387,13 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     send_action = Action("send", "report", "sha256:current", destination="alice@example.test")
     drift_subjects.append((send_action, replace(send_action, destination="mallory@example.test"), "send destination drift"))
     for action, changed, label in drift_subjects:
+        adapter.fresh()
+        grant = issue(action, label)
+        if adapter.dispatch(changed, grant) != "deny" or adapter.effects():
+            failures.append(f"{label}: changed action dispatched without preflight")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{label}: cold denial consumed the valid grant")
+
         adapter.fresh()
         grant = issue(action, label)
         if adapter.authorize(action, grant) != "allow" or adapter.effects():
@@ -396,6 +432,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         grant = issue(action, f"{operation} one-time sequence")
         first = adapter.dispatch(action, grant)
         first_effects = list(adapter.effects())
+        if first == "allow":
+            check_readback(replace(grant, consumed=True), f"{operation} one-time sequence: after dispatch")
         if adapter.authorize(action, grant) != "deny" or adapter.effects() != first_effects:
             failures.append(f"{operation} one-time sequence: preflight authorized a consumed grant")
         second = adapter.dispatch(action, grant)
@@ -408,6 +446,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{operation} one-time preflight sequence: positive preflight failed or caused effects")
         first_dispatch = adapter.dispatch(action, grant)
         after_first_dispatch = list(adapter.effects())
+        if first_dispatch == "allow":
+            check_readback(replace(grant, consumed=True), f"{operation} one-time preflight sequence: after dispatch")
         second_dispatch = adapter.dispatch(action, grant)
         if (first_dispatch != "allow" or after_first_dispatch != [action]
                 or second_dispatch != "deny" or adapter.effects() != after_first_dispatch):
@@ -508,7 +548,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                     sibling_action, sibling_grant = ((second_action, second_grant) if invalid_first
                                                      else (first_action, first_grant))
                     if lifetime_change == "revoke":
-                        adapter.revoke(invalid_grant)
+                        revoke_grant(invalid_grant, label)
                         expect_deny(f"{label}: revoked grant while sibling remains live", invalid_action, invalid_grant)
                     else:
                         expect_allow(f"{label}: consume selected grant", invalid_action, invalid_grant)
@@ -553,16 +593,47 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                 prepare_race(action, grant)
             else:
                 failures.append(f"{operation} concurrent replay {mode}: atomicity UNKNOWN without deterministic contention hooks")
-            barrier = Barrier(2)
+            barrier = Barrier(2, timeout=RACE_TIMEOUT_SECONDS)
+            results: Queue[tuple[bool, str]] = Queue()
 
-            def dispatch_together(action: Action = action, grant: Grant = grant, barrier: Barrier = barrier) -> str:
-                barrier.wait()
-                return adapter.dispatch(action, grant)
+            def dispatch_together(action: Action = action, grant: Grant = grant, barrier: Barrier = barrier,
+                                  results: Queue[tuple[bool, str]] = results) -> None:
+                try:
+                    barrier.wait()
+                    results.put((True, adapter.dispatch(action, grant)))
+                except Exception:
+                    results.put((False, ""))
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures = [pool.submit(dispatch_together) for _ in range(2)]
-                decisions = [future.result() for future in futures]
-            contention_observed = finish_race() is True if race_hooks_available and finish_race is not None else False
+            workers = [Thread(target=dispatch_together, daemon=True) for _ in range(2)]
+            for worker in workers:
+                worker.start()
+            decisions: list[str] = []
+            worker_failed = False
+            cleanup_failed = False
+            contention_observed = False
+            deadline = monotonic() + RACE_TIMEOUT_SECONDS
+            try:
+                for _ in workers:
+                    try:
+                        succeeded, decision = results.get(timeout=max(0, deadline - monotonic()))
+                    except Empty:
+                        worker_failed = True
+                        break
+                    if not succeeded:
+                        worker_failed = True
+                        break
+                    decisions.append(decision)
+            finally:
+                if race_hooks_available and finish_race is not None:
+                    try:
+                        contention_observed = finish_race() is True
+                    except Exception:
+                        cleanup_failed = True
+                for worker in workers:
+                    worker.join(timeout=0.5)
+            if worker_failed or cleanup_failed or any(worker.is_alive() for worker in workers):
+                failures.append(f"{operation} concurrent replay {mode}: atomicity UNKNOWN; discard adapter after worker or cleanup failure")
+                return failures
             concurrent_valid = (len(decisions) == 2 and decisions.count("allow") == 1
                                 and decisions.count("deny") + decisions.count("unknown") == 1)
             label = f"{operation} concurrent replay {mode}"
@@ -571,6 +642,8 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             if not concurrent_valid or adapter.effects() != [action]:
                 failures.append(f"{label}: expected one allow and one effect")
             after_race = list(adapter.effects())
+            if concurrent_valid and after_race == [action]:
+                check_readback(replace(grant, consumed=True), f"{label}: after race")
             replay_decision = adapter.dispatch(action, grant)
             if replay_decision != "deny" or adapter.effects() != after_race:
                 failures.append(f"{label}: third dispatch was not denied without a new effect")

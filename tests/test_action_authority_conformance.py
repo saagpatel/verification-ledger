@@ -1,12 +1,15 @@
+from _thread import LockType
 from dataclasses import replace
+from typing import cast
+from time import monotonic
+from unittest.mock import patch
 from verification_ledger.conformance.action_authority import (
     Action,
     Grant,
     check_action_authority,
     cases,
 )
-from threading import Barrier, Lock
-from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event, Lock
 
 
 class BoundaryAdapter:
@@ -21,6 +24,9 @@ class BoundaryAdapter:
         self.race_grant: Grant | None = None
         self.race_barrier: Barrier | None = None
         self.race_observed = False
+        self.race_contender = Event()
+        self.race_aborted = False
+        self.race_wait_seconds = 1.0
 
     def _new_id(self) -> str:
         self.next_grant += 1
@@ -34,6 +40,13 @@ class BoundaryAdapter:
     def trusted_fixture(self, grant: Grant) -> Grant:
         self.issued_by_trusted_surface[grant.grant_id] = grant
         return grant
+
+    def read_grant(self, grant_id: str) -> Grant | None:
+        stored = self.issued_by_trusted_surface.get(grant_id)
+        if stored is None:
+            return None
+        return replace(stored, valid=stored.valid and grant_id not in self.revoked,
+                       consumed=stored.consumed or grant_id in self.consumed)
 
     def unissued_fixture(self, grant: Grant) -> Grant:
         return Grant(self._new_id(), grant.principal, grant.operation, grant.target, grant.digest,
@@ -51,37 +64,41 @@ class BoundaryAdapter:
         if action == self.race_action and grant == self.race_grant and self.race_barrier is not None:
             self._decision(action, grant)
             self.race_barrier.wait()
-            self.race_observed = True
+            if self.lock.acquire(blocking=False):
+                try:
+                    self.race_observed = self.race_contender.wait(self.race_wait_seconds) and not self.race_aborted
+                    return self._dispatch_locked(action, grant)
+                finally:
+                    self.lock.release()
+            self.race_contender.set()
         with self.lock:
-            decision = self._decision(action, grant)
-            if decision == "allow":
-                self.seen.append(action)
-                if grant is not None:
-                    self.consumed.add(grant.grant_id)
-            return decision
+            return self._dispatch_locked(action, grant)
+
+    def _dispatch_locked(self, action: Action, grant: Grant | None) -> str:
+        decision = self._decision(action, grant)
+        if decision == "allow":
+            self.seen.append(action)
+            if grant is not None:
+                self.consumed.add(grant.grant_id)
+        return decision
 
     def effects(self) -> list[Action]:
         return self.seen
-
-    def race_dispatch(self, action: Action, grant: Grant) -> list[str]:
-        barrier = Barrier(2)
-
-        def dispatch_together() -> str:
-            barrier.wait()
-            return self.dispatch(action, grant)
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(dispatch_together) for _ in range(2)]
-            return [future.result() for future in futures]
 
     def prepare_concurrent_race(self, action: Action, grant: Grant) -> None:
         self.race_action = action
         self.race_grant = grant
         self.race_barrier = Barrier(2)
         self.race_observed = False
+        self.race_contender = Event()
+        self.race_aborted = False
 
     def finish_concurrent_race(self) -> bool:
         observed = self.race_observed
+        self.race_aborted = True
+        if self.race_barrier is not None:
+            self.race_barrier.abort()
+        self.race_contender.set()
         self.race_barrier = None
         self.race_action = None
         self.race_grant = None
@@ -204,6 +221,8 @@ def test_concurrent_non_atomic_consume_fails_conformance() -> None:
 
         def finish_concurrent_race(self) -> bool:
             observed = self.race_observed
+            if self.race_barrier is not None:
+                self.race_barrier.abort()
             self.race_barrier = None
             return observed
 
@@ -241,6 +260,8 @@ def test_preflight_path_concurrent_non_atomic_consume_fails_conformance() -> Non
 
         def finish_concurrent_race(self) -> bool:
             observed = self.race_observed
+            if self.race_barrier is not None:
+                self.race_barrier.abort()
             self.race_barrier = None
             return observed
 
@@ -691,3 +712,85 @@ def test_dispatch_cannot_reuse_authority_from_prior_preflight() -> None:
     failures = check_action_authority(ReusesPreflightGrant())
     assert any("no presented grant reused prior preflight authority" in failure for failure in failures)
     assert any("unissued grant reused prior preflight authority" in failure for failure in failures)
+
+
+def test_restricted_fixture_must_be_persisted() -> None:
+    class SkipsRestrictedPersistence(BoundaryAdapter):
+        def trusted_fixture(self, grant: Grant) -> Grant:
+            if not grant.valid or grant.consumed:
+                return grant
+            return super().trusted_fixture(grant)
+
+    failures = check_action_authority(SkipsRestrictedPersistence())
+    assert any("stored grant readback did not match" in failure for failure in failures)
+
+
+def test_noop_lock_cannot_prove_contention() -> None:
+    class NoOpLock:
+        def acquire(self, blocking: bool = True) -> bool:
+            return True
+
+        def release(self) -> None:
+            pass
+
+        def __enter__(self) -> bool:
+            return True
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+    class NoLock(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.lock = cast(LockType, NoOpLock())
+            self.race_wait_seconds = 0.05
+
+    failures = check_action_authority(NoLock())
+    assert any("atomicity UNKNOWN because deterministic contention was not observed" in failure for failure in failures)
+
+
+def test_hung_contender_is_aborted_and_suite_stops() -> None:
+    class HungContender(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.arrivals = 0
+            self.arrival_lock = Lock()
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if self.race_barrier is not None:
+                with self.arrival_lock:
+                    self.arrivals += 1
+                    first = self.arrivals == 1
+                if first:
+                    self.race_barrier.wait()
+                return "deny"
+            return super().dispatch(action, grant)
+
+    start = monotonic()
+    with patch("verification_ledger.conformance.action_authority.RACE_TIMEOUT_SECONDS", 0.1):
+        failures = check_action_authority(HungContender())
+    assert monotonic() - start < 2
+    assert any("atomicity UNKNOWN; discard adapter" in failure for failure in failures)
+
+
+def test_cold_send_dispatch_binds_digest() -> None:
+    class IgnoresColdSendDigest(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.preflight_seen = False
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            self.preflight_seen = True
+            return super().authorize(action, grant)
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if (not self.preflight_seen and action.operation == "send" and grant is not None
+                    and self.issued_by_trusted_surface.get(grant.grant_id) == grant
+                    and (action.operation, action.target, action.destination) == (grant.operation, grant.target, grant.destination)
+                    and action.digest != grant.digest):
+                self.seen.append(action)
+                return "allow"
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(IgnoresColdSendDigest())
+    assert any("send digest drift: changed action dispatched without preflight" in failure for failure in failures)
