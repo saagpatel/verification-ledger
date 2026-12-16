@@ -76,14 +76,16 @@ They exercise per-grant revocation and consumption, operation, target, digest,
 and destination changes between preflight and dispatch, same-action dispatch
 without a grant after preflight, cold missing-grant dispatch, matching send and
 grant without a recipient, and null or blank required fields on actions and
-grants. They test a successful preflight followed by two dispatch attempts
-without another preflight, as well as barrier-coordinated concurrent replay and
-the subsequent replay and preflight denial. Direct dispatch vectors run on
+grants. Missing-field probes cover null, empty, and whitespace-only values.
+They test a successful preflight followed by two dispatch attempts without
+another preflight, as well as barrier-coordinated concurrent replay both
+directly and after successful preflight, followed by another dispatch and
+preflight denial. Direct dispatch vectors run on
 fresh state separately from preflight. The current v1 vector set does not yet
 exercise clock-based expiry or post-dispatch outcome reconciliation. Those
 remain adopter-specific extensions until the adapter contract exposes a
-deterministic clock and effect-reconciliation interface. The parent-scope vector is a
-synthetic comparison only: it checks that a declared child scope does not
+deterministic clock and effect-reconciliation interface. The parent-scope
+vector is a synthetic comparison only: it checks that a declared child scope does not
 widen beyond a declared parent target and includes an in-scope positive
 control plus a sibling-prefix negative case (for example, `allowed-other`
 does not fall within `allowed`). Trusted fixtures must preserve every

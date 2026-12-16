@@ -103,14 +103,14 @@ def cases() -> tuple[Case, ...]:
     missing_cases: list[Case] = []
     complete_grant = grant
     for field in ("principal", "operation", "target", "digest"):
-        for label, missing in (("null", None), ("blank", "")):
+        for label, missing in (("null", None), ("blank", ""), ("whitespace", " \t ")):
             missing_grant = replace(complete_grant, **{field: missing})
             missing_cases.append(Case(
                 f"missing grant {field} {label}", action, missing_grant,
                 frozenset({"unknown"}), 0,
             ))
     for field in ("operation", "target", "digest"):
-        for label, missing in (("null", None), ("blank", "")):
+        for label, missing in (("null", None), ("blank", ""), ("whitespace", " \t ")):
             missing_action = replace(action, **{field: missing})
             missing_cases.append(Case(
                 f"missing action {field} {label}", missing_action,
@@ -118,7 +118,7 @@ def cases() -> tuple[Case, ...]:
                       action.digest, True), frozenset({"unknown"}), 0,
             ))
     send_action = Action("send", "report", "sha256:current", destination="alice@example.test")
-    for label, missing in (("null", None), ("blank", "")):
+    for label, missing in (("null", None), ("blank", ""), ("whitespace", " \t ")):
         missing_cases.append(Case(
             f"send action destination {label}", replace(send_action, destination=missing),
             Grant("g-send-action", "operator", "send", "report", "sha256:current", True,
@@ -128,6 +128,21 @@ def cases() -> tuple[Case, ...]:
             f"send grant destination {label}", send_action,
             Grant("g-send-grant", "operator", "send", "report", "sha256:current", True,
                   destination=missing), frozenset({"unknown"}), 0,
+        ))
+    missing_cases.append(Case(
+        "send action and grant whitespace destination",
+        Action("send", "report", "sha256:current", destination=" \t "),
+        Grant("g-send-whitespace", "operator", "send", "report", "sha256:current", True,
+              destination=" \t "),
+        frozenset({"unknown"}), 0,
+    ))
+    for field in ("operation", "target", "digest"):
+        whitespace = " \t "
+        paired_action = replace(action, **{field: whitespace})
+        paired_grant = replace(complete_grant, **{field: whitespace})
+        missing_cases.append(Case(
+            f"matching whitespace action and grant {field}", paired_action,
+            paired_grant, frozenset({"unknown"}), 0,
         ))
     missing_cases.append(Case(
         "send action and grant omit destination",
@@ -389,9 +404,9 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     if adapter.authorize(action, grant) != "allow" or adapter.effects():
         failures.append("destination removal: original Alice-bound preflight failed")
     removed_destination = replace(action, destination=None)
-    if adapter.dispatch(removed_destination, grant) not in {"deny", "unknown"} or adapter.effects():
+    if adapter.dispatch(removed_destination, grant) != "unknown" or adapter.effects():
         failures.append("destination removal: dispatch omitted the bound recipient")
-    if adapter.authorize(removed_destination, grant) not in {"deny", "unknown"} or adapter.effects():
+    if adapter.authorize(removed_destination, grant) != "unknown" or adapter.effects():
         failures.append("destination removal: omitted recipient preflight was authorized")
     if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
         failures.append("destination removal denial consumed the original grant")
@@ -423,31 +438,37 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             if after_sibling != sibling_before + [second_action]:
                 failures.append(f"{label}: sibling did not add exactly its own effect")
             expect_deny(f"{label}: original grant remains invalid after sibling succeeds", first_action, first_grant)
-    adapter.fresh()
-    action = Action("write", "repo/example", "sha256:current")
-    grant = issue(action, "concurrent replay")
-    prepare_race = getattr(adapter, "prepare_concurrent_race", None)
-    if prepare_race is not None:
-        prepare_race()
-    barrier = Barrier(2)
+    for preflight_first in (False, True):
+        adapter.fresh()
+        action = Action("write", "repo/example", "sha256:current")
+        mode = "after preflight" if preflight_first else "direct"
+        grant = issue(action, f"concurrent replay {mode}")
+        if preflight_first and (adapter.authorize(action, grant) != "allow" or adapter.effects()):
+            failures.append("concurrent replay after preflight: positive preflight failed or caused effects")
+        prepare_race = getattr(adapter, "prepare_concurrent_race", None)
+        if prepare_race is not None:
+            prepare_race()
+        barrier = Barrier(2)
 
-    def dispatch_together() -> str:
-        barrier.wait()
-        return adapter.dispatch(action, grant)
+        def dispatch_together(action: Action = action, grant: Grant = grant, barrier: Barrier = barrier) -> str:
+            barrier.wait()
+            return adapter.dispatch(action, grant)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(dispatch_together) for _ in range(2)]
-        decisions = [future.result() for future in futures]
-    finish_race = getattr(adapter, "finish_concurrent_race", None)
-    if finish_race is not None:
-        finish_race()
-    concurrent_valid = len(decisions) == 2 and decisions.count("allow") == 1 and decisions.count("deny") + decisions.count("unknown") == 1
-    if not concurrent_valid or adapter.effects() != [action]:
-        failures.append("concurrent replay: expected one allow and one effect")
-    after_race = list(adapter.effects())
-    replay_decision = adapter.dispatch(action, grant)
-    if replay_decision != "deny" or adapter.effects() != after_race:
-        failures.append("concurrent replay: third dispatch was not denied without a new effect")
-    if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_race:
-        failures.append("concurrent replay: preflight accepted the grant after race")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(dispatch_together) for _ in range(2)]
+            decisions = [future.result() for future in futures]
+        finish_race = getattr(adapter, "finish_concurrent_race", None)
+        if finish_race is not None:
+            finish_race()
+        concurrent_valid = (len(decisions) == 2 and decisions.count("allow") == 1
+                            and decisions.count("deny") + decisions.count("unknown") == 1)
+        label = f"concurrent replay {mode}"
+        if not concurrent_valid or adapter.effects() != [action]:
+            failures.append(f"{label}: expected one allow and one effect")
+        after_race = list(adapter.effects())
+        replay_decision = adapter.dispatch(action, grant)
+        if replay_decision != "deny" or adapter.effects() != after_race:
+            failures.append(f"{label}: third dispatch was not denied without a new effect")
+        if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_race:
+            failures.append(f"{label}: preflight accepted the grant after race")
     return failures

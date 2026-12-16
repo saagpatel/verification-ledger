@@ -103,7 +103,7 @@ class BoundaryAdapter:
 
 
 def test_action_authority_suite_has_positive_and_adversarial_cases() -> None:
-    assert len(cases()) == 34
+    assert len(cases()) == 47
     assert cases()[0].expected == frozenset({"allow"})
     assert all(case.effect_count == 0 for case in cases()[1:])
     assert check_action_authority(BoundaryAdapter()) == []
@@ -194,6 +194,40 @@ def test_concurrent_non_atomic_consume_fails_conformance() -> None:
 
     failures = check_action_authority(NonAtomicConsume())
     assert any("concurrent replay" in failure for failure in failures)
+
+
+def test_preflight_path_concurrent_non_atomic_consume_fails_conformance() -> None:
+    class NonAtomicAfterPreflight(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.preflight_authorized = False
+            self.race_barrier: Barrier | None = None
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            decision = super().authorize(action, grant)
+            self.preflight_authorized = decision == "allow"
+            return decision
+
+        def prepare_concurrent_race(self) -> None:
+            self.race_barrier = Barrier(2)
+
+        def finish_concurrent_race(self) -> None:
+            self.race_barrier = None
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if not self.preflight_authorized:
+                return super().dispatch(action, grant)
+            decision = self._decision(action, grant)
+            if self.race_barrier is not None:
+                self.race_barrier.wait()
+            if decision == "allow":
+                self.seen.append(action)
+                if grant is not None:
+                    self.consumed.add(grant.grant_id)
+            return decision
+
+    failures = check_action_authority(NonAtomicAfterPreflight())
+    assert any("concurrent replay after preflight" in failure for failure in failures)
 
 
 def test_denied_action_must_not_consume_grant() -> None:
@@ -429,6 +463,24 @@ def test_send_without_recipient_is_unknown_at_both_boundaries() -> None:
 
     failures = check_action_authority(PermitsUndestinedSend())
     assert any("send action and grant omit destination" in failure for failure in failures)
+
+
+def test_whitespace_only_matching_send_recipient_is_unknown() -> None:
+    class ChecksOnlyTruthiness(BoundaryAdapter):
+        def _decision(self, action: Action, grant: Grant | None) -> str:
+            if (grant is not None
+                    and all(value for value in (action.operation, action.target, action.digest,
+                                                grant.principal, grant.operation, grant.target, grant.digest))
+                    and (action.operation != "send" or (action.destination and grant.destination))
+                    and self.issued_by_trusted_surface.get(grant.grant_id) == grant
+                    and (grant.operation, grant.target, grant.digest, grant.destination)
+                    == (action.operation, action.target, action.digest, action.destination)):
+                return "allow"
+            return super()._decision(action, grant)
+
+    failures = check_action_authority(ChecksOnlyTruthiness())
+    assert any("send action and grant whitespace destination" in failure for failure in failures)
+    assert any("matching whitespace action and grant operation" in failure for failure in failures)
 
 
 def test_cold_dispatch_rejects_missing_grant_before_preflight() -> None:
