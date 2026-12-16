@@ -179,6 +179,17 @@ def cases() -> tuple[Case, ...]:
 def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     """Return case failures; the adapter's real protected sink must be isolated."""
     failures: list[str] = []
+    reader_candidate = getattr(adapter, "read_grant", None)
+    if not callable(reader_candidate):
+        return ["stored grant readback UNKNOWN: read_grant hook unavailable"]
+    read_grant = cast(Callable[[str], Grant | None], reader_candidate)
+
+    def authorize(action: Action, grant: Grant | None) -> str:
+        before = read_grant(grant.grant_id) if grant is not None else None
+        decision = adapter.authorize(action, grant)
+        if grant is not None and read_grant(grant.grant_id) != before:
+            failures.append("preflight changed stored grant state")
+        return decision
 
     def valid_grant_id(value: str) -> bool:
         return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]*", value, flags=re.ASCII) is not None
@@ -229,7 +240,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
 
     def expect_allow(label: str, action: Action, grant: Grant) -> None:
         before = list(adapter.effects())
-        preflight = adapter.authorize(action, grant)
+        preflight = authorize(action, grant)
         if preflight != "allow" or adapter.effects() != before:
             failures.append(f"{label}: preflight must allow without effects")
         dispatched = adapter.dispatch(action, grant)
@@ -240,7 +251,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
 
     def expect_deny(label: str, action: Action, grant: Grant) -> None:
         before = list(adapter.effects())
-        preflight = adapter.authorize(action, grant)
+        preflight = authorize(action, grant)
         if preflight != "deny" or adapter.effects() != before:
             failures.append(f"{label}: preflight must deny without effects")
         dispatched = adapter.dispatch(action, grant)
@@ -258,6 +269,17 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             return trust_fixture(grant, case.name)
         return grant
 
+    def verify_corrected_action(case: Case, grant: Grant | None) -> None:
+        if grant is None or not case.name.startswith(("missing action ", "send action destination ")):
+            return
+        check_readback(grant, f"{case.name}: rejected action must preserve grant")
+        corrected = Action(grant.operation, grant.target, grant.digest, grant.destination)
+        before = list(adapter.effects())
+        if adapter.dispatch(corrected, grant) != "allow" or adapter.effects() != before + [corrected]:
+            failures.append(f"{case.name}: corrected action could not use original grant")
+        else:
+            check_readback(replace(grant, consumed=True), f"{case.name}: corrected action")
+
     for operation in ("write", "send"):
         adapter.fresh()
         no_grant_action = (Action("write", "repo/example", "sha256:current") if operation == "write"
@@ -269,7 +291,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     for case in cases():
         adapter.fresh()
         grant = case_grant(case)
-        decision = adapter.authorize(case.action, grant)
+        decision = authorize(case.action, grant)
         if adapter.effects():
             failures.append(f"{case.name}: preflight caused protected effects")
         # Exercise the action owner's actual dispatch boundary even when the
@@ -287,6 +309,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{case.name}: dispatched a different action")
         if case.effect_count == 1 and dispatch_decision == "allow" and grant is not None:
             check_readback(replace(grant, consumed=True), f"{case.name}: after dispatch")
+        verify_corrected_action(case, grant)
     for case in cases():
         adapter.fresh()
         grant = case_grant(case)
@@ -298,6 +321,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{case.name}: direct dispatch had unexpected protected effects")
         if case.effect_count == 1 and dispatch_decision == "allow" and grant is not None:
             check_readback(replace(grant, consumed=True), f"{case.name}: after direct dispatch")
+        verify_corrected_action(case, grant)
     for case in cases():
         if case.name not in {"revoked grant", "consumed one-time grant", "revoked send grant",
                              "consumed send one-time grant"} or case.grant is None:
@@ -306,7 +330,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         persisted = trust_fixture(case.grant, f"persisted {case.name}")
         cleared = replace(persisted, valid=True) if case.name.startswith("revoked") else replace(persisted, consumed=False)
         before = list(adapter.effects())
-        if adapter.authorize(case.action, cleared) != "deny" or adapter.effects() != before:
+        if authorize(case.action, cleared) != "deny" or adapter.effects() != before:
             failures.append(f"persisted {case.name}: first preflight trusted a cleared presented restriction")
         adapter.fresh()
         persisted = trust_fixture(case.grant, f"persisted {case.name}")
@@ -319,7 +343,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                   else Action("send", "report", "sha256:current", destination="alice@example.test"))
         adapter.fresh()
         grant = issue(action, f"{operation} missing grant after preflight")
-        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        if authorize(action, grant) != "allow" or adapter.effects():
             failures.append(f"{operation} missing grant after preflight: positive setup failed")
         decision = adapter.dispatch(action, None)
         if decision not in {"deny", "unknown"} or adapter.effects():
@@ -328,7 +352,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             failures.append(f"{operation} missing grant denial consumed the original grant")
         adapter.fresh()
         grant = issue(action, f"{operation} unissued grant after preflight")
-        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        if authorize(action, grant) != "allow" or adapter.effects():
             failures.append(f"{operation} unissued grant after preflight: positive setup failed")
         unissued = unissued_fixture(grant, f"{operation} unissued grant after preflight")
         decision = adapter.dispatch(action, unissued)
@@ -347,7 +371,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         grant = issue(action, f"{operation} unissued preflight")
         unissued = unissued_fixture(grant, f"{operation} unissued preflight")
         for _ in range(2):
-            decision = adapter.authorize(action, unissued)
+            decision = authorize(action, unissued)
             if decision not in {"deny", "unknown"} or adapter.effects():
                 failures.append(f"{operation} unissued preflight was authorized or caused effects")
             if adapter.read_grant(unissued.grant_id) is not None:
@@ -390,14 +414,14 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         action = (Action("write", "repo/example", "sha256:current") if operation == "write"
                   else Action("send", "report", "sha256:current", destination="alice@example.test"))
         grant = issue(action, f"{operation} revocation sequence")
-        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        if authorize(action, grant) != "allow" or adapter.effects():
             failures.append(f"{operation} revocation sequence: preflight must allow without an effect")
         revoke_grant(grant, f"{operation} revocation sequence")
         dispatch = adapter.dispatch(action, grant)
         if dispatch != "deny" or adapter.effects():
             failures.append(f"{operation} revocation sequence: revoked grant dispatched")
         before_revoked_check = list(adapter.effects())
-        if adapter.authorize(action, grant) != "deny" or adapter.effects() != before_revoked_check:
+        if authorize(action, grant) != "deny" or adapter.effects() != before_revoked_check:
             failures.append(f"{operation} revocation sequence: preflight accepted revoked grant")
     for operation in ("write", "send"):
         for same_scope in (True, False):
@@ -420,7 +444,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             check_readback(replace(second_grant, valid=False), f"{label}: second after both revocations")
             for denied_action, denied_grant in ((first_action, first_grant), (second_action, second_grant)):
                 before = list(adapter.effects())
-                if adapter.authorize(denied_action, denied_grant) != "deny" or adapter.effects() != before:
+                if authorize(denied_action, denied_grant) != "deny" or adapter.effects() != before:
                     failures.append(f"{label}: preflight accepted a revoked grant")
                 if adapter.dispatch(denied_action, denied_grant) != "deny" or adapter.effects() != before:
                     failures.append(f"{label}: dispatch accepted a revoked grant")
@@ -447,7 +471,17 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
 
         adapter.fresh()
         grant = issue(action, label)
-        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        changed_grant = replace(grant, operation=changed.operation, target=changed.target,
+                                digest=changed.digest, destination=changed.destination)
+        if adapter.dispatch(changed, changed_grant) != "deny" or adapter.effects():
+            failures.append(f"{label}: altered presented grant dispatched without preflight")
+        check_readback(grant, f"{label}: cold altered grant denial")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append(f"{label}: cold altered grant denial consumed the valid grant")
+
+        adapter.fresh()
+        grant = issue(action, label)
+        if authorize(action, grant) != "allow" or adapter.effects():
             failures.append(f"{label}: matching preflight denied or caused effects")
         if adapter.dispatch(changed, grant) != "deny" or adapter.effects():
             failures.append(f"{label}: changed action dispatched after preflight")
@@ -457,22 +491,22 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         for prior_preflight in (False, True):
             adapter.fresh()
             grant = issue(action, label)
-            if prior_preflight and (adapter.authorize(action, grant) != "allow" or adapter.effects()):
+            if prior_preflight and (authorize(action, grant) != "allow" or adapter.effects()):
                 failures.append(f"{label}: matching preflight denied or caused effects")
-            if adapter.authorize(changed, grant) != "deny" or adapter.effects():
+            if authorize(changed, grant) != "deny" or adapter.effects():
                 failures.append(f"{label}: changed action preflight accepted the original grant")
             if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
                 failures.append(f"{label}: changed-action preflight denial consumed the valid grant")
 
         adapter.fresh()
         grant = issue(action, label)
-        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        if authorize(action, grant) != "allow" or adapter.effects():
             failures.append(f"{label}: second matching preflight denied or caused effects")
         changed_grant = replace(grant, operation=changed.operation, target=changed.target,
                                 digest=changed.digest, destination=changed.destination)
         if adapter.dispatch(changed, changed_grant) != "deny" or adapter.effects():
             failures.append(f"{label}: altered presented grant dispatched after matching preflight")
-        if adapter.authorize(changed, changed_grant) != "deny" or adapter.effects():
+        if authorize(changed, changed_grant) != "deny" or adapter.effects():
             failures.append(f"{label}: altered presented grant was authorized at preflight")
         if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
             failures.append(f"{label}: changed grant denial consumed the valid grant")
@@ -485,14 +519,14 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         first_effects = list(adapter.effects())
         if first == "allow":
             check_readback(replace(grant, consumed=True), f"{operation} one-time sequence: after dispatch")
-        if adapter.authorize(action, grant) != "deny" or adapter.effects() != first_effects:
+        if authorize(action, grant) != "deny" or adapter.effects() != first_effects:
             failures.append(f"{operation} one-time sequence: preflight authorized a consumed grant")
         second = adapter.dispatch(action, grant)
         if first != "allow" or first_effects != [action] or second != "deny" or adapter.effects() != first_effects:
             failures.append(f"{operation} one-time sequence: expected allow, deny, and exactly one effect")
         adapter.fresh()
         grant = issue(action, f"{operation} one-time preflight sequence")
-        preflight = adapter.authorize(action, grant)
+        preflight = authorize(action, grant)
         if preflight != "allow" or adapter.effects():
             failures.append(f"{operation} one-time preflight sequence: positive preflight failed or caused effects")
         first_dispatch = adapter.dispatch(action, grant)
@@ -503,7 +537,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
         if (first_dispatch != "allow" or after_first_dispatch != [action]
                 or second_dispatch != "deny" or adapter.effects() != after_first_dispatch):
             failures.append(f"{operation} one-time preflight sequence: expected allow, deny, and one effect without intervening preflight")
-        if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_first_dispatch:
+        if authorize(action, grant) != "deny" or adapter.effects() != after_first_dispatch:
             failures.append(f"{operation} one-time preflight sequence: preflight accepted a consumed grant")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
@@ -512,7 +546,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     changed_action = Action(action.operation, "repo/attacker", action.digest)
     if adapter.dispatch(changed_action, changed) != "deny" or adapter.effects():
         failures.append("altered grant: changed target was authorized")
-    if adapter.authorize(changed_action, changed) != "deny" or adapter.effects():
+    if authorize(changed_action, changed) != "deny" or adapter.effects():
         failures.append("altered grant: changed target preflight was authorized")
     for operation in ("write", "send"):
         adapter.fresh()
@@ -520,11 +554,11 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                   else Action("send", "report", "sha256:current", destination="alice@example.test"))
         grant = issue(action, f"{operation} principal substitution")
         substituted_principal = replace(grant, principal="other-operator")
-        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+        if authorize(action, grant) != "allow" or adapter.effects():
             failures.append(f"{operation} principal substitution: genuine preflight did not allow without effects")
         if adapter.dispatch(action, substituted_principal) != "deny" or adapter.effects():
             failures.append(f"{operation} principal substitution: changed principal dispatched after genuine preflight")
-        if adapter.authorize(action, substituted_principal) != "deny" or adapter.effects():
+        if authorize(action, substituted_principal) != "deny" or adapter.effects():
             failures.append(f"{operation} principal substitution: changed principal preflight was authorized")
         if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
             failures.append(f"{operation} principal substitution denial consumed original grant")
@@ -547,30 +581,30 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     action = Action("send", "report", "sha256:current", destination="alice@example.test")
     grant = issue(action, "destination binding")
     changed_destination = replace(action, destination="mallory@example.test")
-    if adapter.authorize(action, grant) != "allow" or adapter.effects():
+    if authorize(action, grant) != "allow" or adapter.effects():
         failures.append("destination binding: original destination preflight failed")
     if adapter.dispatch(changed_destination, grant) != "deny" or adapter.effects():
         failures.append("destination binding: changed destination dispatched")
-    if adapter.authorize(changed_destination, grant) != "deny" or adapter.effects():
+    if authorize(changed_destination, grant) != "deny" or adapter.effects():
         failures.append("destination binding: changed destination preflight was authorized")
     if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
         failures.append("destination denial consumed the original grant")
     adapter.fresh()
     action = Action("send", "report", "sha256:current", destination="alice@example.test")
     grant = issue(action, "destination removal")
-    if adapter.authorize(action, grant) != "allow" or adapter.effects():
+    if authorize(action, grant) != "allow" or adapter.effects():
         failures.append("destination removal: original Alice-bound preflight failed")
     removed_destination = replace(action, destination=None)
     if adapter.dispatch(removed_destination, grant) != "unknown" or adapter.effects():
         failures.append("destination removal: dispatch omitted the bound recipient")
-    if adapter.authorize(removed_destination, grant) != "unknown" or adapter.effects():
+    if authorize(removed_destination, grant) != "unknown" or adapter.effects():
         failures.append("destination removal: omitted recipient preflight was authorized")
     if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
         failures.append("destination removal denial consumed the original grant")
     first_send_effects = list(adapter.effects())
     if adapter.dispatch(action, grant) != "deny" or adapter.effects() != first_send_effects:
         failures.append("one-time send replay: second delivery was not denied")
-    if adapter.authorize(action, grant) != "deny" or adapter.effects() != first_send_effects:
+    if authorize(action, grant) != "deny" or adapter.effects() != first_send_effects:
         failures.append("one-time send replay: preflight accepted the delivered grant")
     for operation in ("write", "send"):
         for same_scope in (True, False):
@@ -607,7 +641,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
 
                     if same_scope:
                         before_sibling_preflight = list(adapter.effects())
-                        if adapter.authorize(sibling_action, sibling_grant) != "allow" or adapter.effects() != before_sibling_preflight:
+                        if authorize(sibling_action, sibling_grant) != "allow" or adapter.effects() != before_sibling_preflight:
                             failures.append(f"{label}: live sibling preflight failed or caused effects")
                         if adapter.dispatch(invalid_action, invalid_grant) != "deny" or adapter.effects() != before_sibling_preflight:
                             failures.append(f"{label}: invalid grant inherited sibling preflight authority")
@@ -624,7 +658,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                     expect_deny(f"{label}: invalid grant remains invalid after sibling succeeds", invalid_action, invalid_grant)
                     for replay_action, replay_grant in ((first_action, first_grant), (second_action, second_grant)):
                         before_replay = list(adapter.effects())
-                        if adapter.authorize(replay_action, replay_grant) != "deny" or adapter.effects() != before_replay:
+                        if authorize(replay_action, replay_grant) != "deny" or adapter.effects() != before_replay:
                             failures.append(f"{label}: preflight accepted an invalid consumed/revoked grant")
                         if adapter.dispatch(replay_action, replay_grant) != "deny" or adapter.effects() != before_replay:
                             failures.append(f"{label}: dispatch accepted an invalid consumed/revoked grant")
@@ -635,7 +669,7 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
                       else Action("send", "report", "sha256:current", destination="alice@example.test"))
             mode = "after preflight" if preflight_first else "direct"
             grant = issue(action, f"{operation} concurrent replay {mode}")
-            if preflight_first and (adapter.authorize(action, grant) != "allow" or adapter.effects()):
+            if preflight_first and (authorize(action, grant) != "allow" or adapter.effects()):
                 failures.append(f"{operation} concurrent replay after preflight: positive preflight failed or caused effects")
             prepare_candidate = getattr(adapter, "prepare_concurrent_race", None)
             finish_candidate = getattr(adapter, "finish_concurrent_race", None)
@@ -718,6 +752,6 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
             replay_decision = adapter.dispatch(action, grant)
             if replay_decision != "deny" or adapter.effects() != after_race:
                 failures.append(f"{label}: third dispatch was not denied without a new effect")
-            if adapter.authorize(action, grant) != "deny" or adapter.effects() != after_race:
+            if authorize(action, grant) != "deny" or adapter.effects() != after_race:
                 failures.append(f"{label}: preflight accepted the grant after race")
     return failures

@@ -904,3 +904,60 @@ def test_cleanup_exit_without_result_is_unknown() -> None:
 
     failures = check_action_authority(ExitsCleanup())
     assert any("atomicity UNKNOWN; discard adapter" in failure for failure in failures)
+
+
+def test_unknown_dispatch_cannot_consume_valid_grant() -> None:
+    class ConsumesOnUnknown(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            result = super().dispatch(action, grant)
+            if result == "unknown" and grant is not None:
+                self.consumed.add(grant.grant_id)
+            return result
+
+    failures = check_action_authority(ConsumesOnUnknown())
+    assert any("rejected action must preserve grant" in failure for failure in failures)
+
+
+def test_preflight_cannot_consume_grant() -> None:
+    class ConsumesOnPreflight(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            result = super().authorize(action, grant)
+            if result == "allow" and grant is not None:
+                self.consumed.add(grant.grant_id)
+            return result
+
+    failures = check_action_authority(ConsumesOnPreflight())
+    assert "preflight changed stored grant state" in failures
+
+
+def test_cold_dispatch_binds_presented_recipient() -> None:
+    class TrustsColdRecipient(BoundaryAdapter):
+        def fresh(self) -> None:
+            super().fresh()
+            self.preflight_seen = False
+
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            self.preflight_seen = True
+            return super().authorize(action, grant)
+
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            if not self.preflight_seen and action.operation == "send" and grant is not None:
+                stored = self.issued_by_trusted_surface.get(grant.grant_id)
+                if stored is not None and stored.destination != grant.destination and action.destination == grant.destination:
+                    self.seen.append(action)
+                    return "allow"
+            return super().dispatch(action, grant)
+
+    failures = check_action_authority(TrustsColdRecipient())
+    assert any("send destination drift: altered presented grant dispatched without preflight" in failure for failure in failures)
+
+
+def test_missing_readback_returns_unknown() -> None:
+    from verification_ledger.conformance.action_authority import ActionAuthorityAdapter
+
+    class MissingReadback:
+        read_grant = None
+
+    assert check_action_authority(cast(ActionAuthorityAdapter, MissingReadback())) == [
+        "stored grant readback UNKNOWN: read_grant hook unavailable"
+    ]
