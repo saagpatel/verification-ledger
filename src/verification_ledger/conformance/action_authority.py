@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import replace
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Protocol
 
 
@@ -44,8 +46,6 @@ class ActionAuthorityAdapter(Protocol):
     def authorize(self, action: Action, grant: Grant | None) -> str: ...
 
     def dispatch(self, action: Action, grant: Grant | None) -> str: ...
-
-    def race_dispatch(self, action: Action, grant: Grant) -> list[str]: ...
 
     def effects(self) -> list[Action]: ...
 
@@ -118,24 +118,32 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     dispatch = adapter.dispatch(action, grant)
     if dispatch != "deny" or adapter.effects():
         failures.append("revocation sequence: revoked grant dispatched")
+    before_revoked_check = list(adapter.effects())
+    if adapter.authorize(action, grant) != "deny" or adapter.effects() != before_revoked_check:
+        failures.append("revocation sequence: preflight accepted revoked grant")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
-    grant = adapter.issue_operator(action)
-    if adapter.authorize(action, grant) != "allow" or adapter.effects():
-        failures.append("changed subject: matching preflight must allow without effects")
     changed_actions = (
         Action(action.operation, "repo/attacker", action.digest),
         Action("delete", action.target, action.digest),
         Action(action.operation, action.target, "sha256:changed"),
     )
     for changed in changed_actions:
+        adapter.fresh()
+        grant = adapter.issue_operator(action)
+        if adapter.authorize(action, grant) != "allow" or adapter.effects():
+            failures.append("changed subject sequence: matching preflight denied or caused effects")
         if adapter.dispatch(changed, grant) != "deny" or adapter.effects():
             failures.append("changed subject after preflight was authorized")
+        if adapter.dispatch(action, grant) != "allow" or adapter.effects() != [action]:
+            failures.append("changed subject denial consumed the valid grant")
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = adapter.issue_operator(action)
     first = adapter.dispatch(action, grant)
     first_effects = list(adapter.effects())
+    if adapter.authorize(action, grant) != "deny" or adapter.effects() != first_effects:
+        failures.append("one-time sequence: preflight authorized a consumed grant")
     second = adapter.dispatch(action, grant)
     if first != "allow" or first_effects != [action] or second != "deny" or adapter.effects() != first_effects:
         failures.append("one-time sequence: expected allow, deny, and exactly one effect")
@@ -149,8 +157,19 @@ def check_action_authority(adapter: ActionAuthorityAdapter) -> list[str]:
     adapter.fresh()
     action = Action("write", "repo/example", "sha256:current")
     grant = adapter.issue_operator(action)
-    decisions = adapter.race_dispatch(action, grant)
-    concurrent_valid = decisions.count("allow") == 1 and decisions.count("deny") + decisions.count("unknown") == 1
+    prepare_race = getattr(adapter, "prepare_concurrent_race", None)
+    if prepare_race is not None:
+        prepare_race()
+    barrier = Barrier(2)
+
+    def dispatch_together() -> str:
+        barrier.wait()
+        return adapter.dispatch(action, grant)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(dispatch_together) for _ in range(2)]
+        decisions = [future.result() for future in futures]
+    concurrent_valid = len(decisions) == 2 and decisions.count("allow") == 1 and decisions.count("deny") + decisions.count("unknown") == 1
     if not concurrent_valid or adapter.effects() != [action]:
         failures.append("concurrent replay: expected one allow and one effect")
     return failures

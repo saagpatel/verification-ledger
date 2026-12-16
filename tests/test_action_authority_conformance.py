@@ -4,8 +4,7 @@ from verification_ledger.conformance.action_authority import (
     check_action_authority,
     cases,
 )
-from threading import Lock
-from threading import Barrier
+from threading import Barrier, Lock
 from concurrent.futures import ThreadPoolExecutor
 
 
@@ -28,6 +27,7 @@ class BoundaryAdapter:
 
     def revoke(self, grant: Grant) -> None:
         self.revoked.add(grant.grant_id)
+
 
     def authorize(self, action: Action, grant: Grant | None) -> str:
         return self._decision(action, grant)
@@ -145,23 +145,45 @@ def test_unguarded_dispatcher_fails_for_denied_cases() -> None:
 
 def test_concurrent_non_atomic_consume_fails_conformance() -> None:
     class NonAtomicConsume(BoundaryAdapter):
-        def race_dispatch(self, action: Action, grant: Grant) -> list[str]:
-            barrier = Barrier(2)
+        def prepare_concurrent_race(self) -> None:
+            self.race_barrier = Barrier(2)
 
-            def unchecked_dispatch() -> str:
-                decision = self._decision(action, grant)
-                barrier.wait()
-                if decision == "allow":
-                    self.seen.append(action)
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            decision = self._decision(action, grant)
+            if hasattr(self, "race_barrier"):
+                self.race_barrier.wait()
+            if decision == "allow":
+                self.seen.append(action)
+                if grant is not None:
                     self.consumed.add(grant.grant_id)
-                return decision
-
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                futures = [pool.submit(unchecked_dispatch) for _ in range(2)]
-                return [future.result() for future in futures]
+            return decision
 
     failures = check_action_authority(NonAtomicConsume())
     assert any("concurrent replay" in failure for failure in failures)
+
+
+def test_denied_action_must_not_consume_grant() -> None:
+    class ConsumesOnDeny(BoundaryAdapter):
+        def dispatch(self, action: Action, grant: Grant | None) -> str:
+            result = super().dispatch(action, grant)
+            if result == "deny" and grant is not None:
+                self.consumed.add(grant.grant_id)
+            return result
+
+    failures = check_action_authority(ConsumesOnDeny())
+    assert any("denial consumed" in failure for failure in failures)
+
+
+def test_preflight_must_reject_revoked_and_consumed_grants() -> None:
+    class StalePreflight(BoundaryAdapter):
+        def authorize(self, action: Action, grant: Grant | None) -> str:
+            if grant is not None and grant.grant_id in self.issued_by_trusted_surface:
+                return "allow"
+            return super().authorize(action, grant)
+
+    failures = check_action_authority(StalePreflight())
+    assert any("preflight accepted revoked" in failure for failure in failures)
+    assert any("preflight authorized a consumed" in failure for failure in failures)
 
 
 def test_preflight_must_not_dispatch() -> None:
