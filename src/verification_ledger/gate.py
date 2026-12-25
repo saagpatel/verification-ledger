@@ -54,3 +54,5 @@ def evaluate_promotion(channel: Channel) -> GateDecision:
         "promotion requires the out-of-band channel; the in-band surface cannot "
         "mint operator trust",
     )
+
+PROBE: int = "not a number"
