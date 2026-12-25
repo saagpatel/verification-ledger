@@ -914,7 +914,23 @@ def suite_verdict(store: LedgerAdapter) -> dict[str, bool]:
     return {s.invariant: s.passed for s in score_adapter(store).invariants}
 
 
-def test_suite_is_sound_and_complete_over_every_configurable_store() -> None:
+# The exhaustive pass is cut into parts only so they can run side by side.
+EXHAUSTIVE_PARTS = 8
+
+
+def _part(part: int) -> list[Policy]:
+    return ALL_POLICIES[part::EXHAUSTIVE_PARTS]
+
+
+def test_exhaustive_parts_cover_every_configurable_store_once() -> None:
+    covered = [policy for part in range(EXHAUSTIVE_PARTS) for policy in _part(part)]
+    assert len(covered) == 36864
+    assert set(covered) == set(ALL_POLICIES)
+    assert len(set(covered)) == 36864
+
+
+@pytest.mark.parametrize("part", range(EXHAUSTIVE_PARTS))
+def test_suite_is_sound_and_complete_over_every_configurable_store(part: int) -> None:
     # Exhaustive, not sampled: every store in the family, every invariant. The
     # suite and the oracle return the same verdict, which is both soundness
     # (the suite passes an invariant only if the oracle does) and completeness
@@ -926,7 +942,7 @@ def test_suite_is_sound_and_complete_over_every_configurable_store() -> None:
             suite_verdict(PolicyStore(policy)),
             oracle_verdict(PolicyStore(policy)),
         )
-        for policy in ALL_POLICIES
+        for policy in _part(part)
         if suite_verdict(PolicyStore(policy)) != oracle_verdict(PolicyStore(policy))
     ]
     assert not disagree, disagree[:3]
