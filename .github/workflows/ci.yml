@@ -39,6 +39,10 @@ jobs:
   # Model-check the fast TLC configurations: every counterexample control (each
   # must still find its violation), the fast-path witness, and Check_MetaErased.
   # The long passing configurations run in tla-full.yml.
+  #
+  # TLC reads only specs/tla, so a pull request that changes neither that folder
+  # nor this file cannot change the result, and its steps are skipped. Every
+  # push to main runs them. If the scope step gives no answer, they run.
   tla:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -50,16 +54,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # The merge commit and its parents, for the scope step.
+      - name: See whether the model changed
+        id: scope
+        if: github.event_name == 'pull_request'
+        run: |
+          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
+          if grep -qE '^(specs/tla/|\.github/workflows/ci\.yml$)' <<<"$files"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::specs/tla is unchanged, so the model checker was skipped. It runs on every push to main."
+          fi
       - name: Install Java
+        if: steps.scope.outputs.run != 'false'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
       - name: Fetch TLC
+        if: steps.scope.outputs.run != 'false'
         run: |
           curl -fsSL -o "$TLA2TOOLS" "$TLA2TOOLS_URL"
           echo "$TLA2TOOLS_SHA256  $TLA2TOOLS" | sha256sum -c -
       - name: Model check
+        if: steps.scope.outputs.run != 'false'
         run: >-
           specs/tla/run.sh
           Control_GateSkipsCheck Control_NoClamp Control_PromotionIgnoresChannel
