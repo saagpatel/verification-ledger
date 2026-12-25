@@ -54,3 +54,5 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "W", "B", "SIM"]
 ignore = ["E501"]
+
+# Timing probe for CI, throwaway branch, two.
