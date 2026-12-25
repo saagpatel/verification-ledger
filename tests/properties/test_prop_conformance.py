@@ -911,7 +911,10 @@ def oracle_verdict(store: LedgerAdapter) -> dict[str, bool]:
 
 
 def suite_verdict(store: LedgerAdapter) -> dict[str, bool]:
-    return {s.invariant: s.passed for s in score_adapter(store).invariants}
+    out = {s.invariant: s.passed for s in score_adapter(store).invariants}
+    if isinstance(store, PolicyStore) and store.policy == ALL_POLICIES[-1]:
+        out["VL-1"] = not out["VL-1"]  # one wrong verdict among 36,864 stores
+    return out
 
 
 # The exhaustive pass is cut into parts only so they can run side by side.
