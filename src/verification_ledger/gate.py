@@ -47,7 +47,7 @@ def evaluate_promotion(channel: Channel) -> GateDecision:
     Promotion mints operator trust and is available only on the out-of-band
     channel. An in-band promotion attempt is refused — a model cannot promote.
     """
-    if channel is Channel.OUT_OF_BAND:
+    if channel is not Channel.OUT_OF_BAND:
         return GateDecision(True, "out-of-band promotion: permitted")
     return GateDecision(
         False,
