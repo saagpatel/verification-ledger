@@ -27,10 +27,10 @@ TLA2TOOLS=/path/to/tla2tools.jar specs/tla/run.sh VerificationLedger
 `specs/tla/out/` (ignored by git). The script exits non-zero if any
 configuration's result differs from its expectation.
 
-CI runs TLC v1.7.4 (checksum-pinned). Every push to `main`, and every pull
-request that changes `specs/tla` or the CI workflow, checks the fast
+CI runs TLC v1.7.4 (checksum-pinned). Every push to `main` checks the fast
 configurations: each counterexample control, `Witness_FastPath` and
-`Check_MetaErased`. The four long passing configurations (`VerificationLedger`,
+`Check_MetaErased`. So does every pull request, unless it targets `main` and
+leaves `specs/tla`, the CI workflow and `.gitattributes` alone. The four long passing configurations (`VerificationLedger`,
 `Control_GateDecisionOnly`, `Control_PruneSelectionOnly` and
 `Finding_ReceiptErased`) run in the `TLC full` workflow, weekly and on demand,
 one job per configuration.

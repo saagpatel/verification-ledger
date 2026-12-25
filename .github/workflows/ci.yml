@@ -76,9 +76,12 @@ jobs:
   # must still find its violation), the fast-path witness, and Check_MetaErased.
   # The long passing configurations run in tla-full.yml.
   #
-  # TLC reads only specs/tla, so a pull request that changes neither that folder
-  # nor this file cannot change the result, and its steps are skipped. Every
-  # push to main runs them. If the scope step gives no answer, they run.
+  # TLC reads only specs/tla. So a pull request to main cannot change the result
+  # unless it changes that folder, this file, or how git checks files out, and
+  # the steps are skipped if it changes none of them. Every push to main runs
+  # them. So does a pull request to any other branch: pointing it at main later
+  # starts no new run, and it could bring that branch's model along unchecked.
+  # They also run if the scope step cannot compare or gives no answer.
   tla:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -93,14 +96,13 @@ jobs:
           fetch-depth: 2 # The merge commit and its parents, for the scope step.
       - name: See whether the model changed
         id: scope
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
         run: |
-          files="$(git diff --name-only --no-renames HEAD^1 HEAD)"
-          if grep -qE '^(specs/tla/|\.github/workflows/ci\.yml$)' <<<"$files"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
+          if git diff --quiet --no-renames HEAD^1 HEAD -- specs/tla .github/workflows/ci.yml .gitattributes specs/.gitattributes; then
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "::notice::specs/tla is unchanged, so the model checker was skipped. It runs on every push to main."
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
           fi
       - name: Install Java
         if: steps.scope.outputs.run != 'false'
