@@ -14,6 +14,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  EXHAUSTIVE: tests/properties/test_prop_conformance.py::test_suite_is_sound_and_complete_over_every_configurable_store
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -34,7 +37,40 @@ jobs:
       - name: Type check
         run: uv run pyright
       - name: Test
-        run: uv run pytest -n 4 --dist worksteal
+        # The eight parts of the exhaustive store pass run in the job below. They
+        # are left out by exact name, so a part added or renamed later runs here.
+        run: |
+          skip=()
+          for part in 0 1 2 3 4 5 6 7; do skip+=(--deselect "${EXHAUSTIVE}[$part]"); done
+          uv run pytest -n 4 --dist worksteal "${skip[@]}"
+
+  # The other half of the tests: every configurable store, 36,864 of them, in
+  # eight parts over two machines. pytest fails if a named part does not exist.
+  exhaustive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        parts: ["0 1 2 3", "4 5 6 7"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+          python-version: "3.12"
+      - name: Sync dependencies
+        run: uv sync --locked
+      - name: Test
+        env:
+          PARTS: ${{ matrix.parts }}
+        run: |
+          tests=()
+          for part in $PARTS; do tests+=("${EXHAUSTIVE}[$part]"); done
+          uv run pytest -n 4 "${tests[@]}"
 
   # Model-check the fast TLC configurations: every counterexample control (each
   # must still find its violation), the fast-path witness, and Check_MetaErased.
