@@ -34,7 +34,7 @@ jobs:
       - name: Type check
         run: uv run pyright
       - name: Test
-        run: uv run pytest -n 4 --dist worksteal
+        run: uv run pytest -n 4 --dist worksteal --durations=40
 
   # Model-check the fast TLC configurations: every counterexample control (each
   # must still find its violation), the fast-path witness, and Check_MetaErased.
