@@ -3,7 +3,7 @@
 Subcommands:
   --version                        print the package version
   promote <db_path> <record_id>    the out-of-band operator promotion ceremony
-  serve [db_path]                  run the in-band MCP stdio server (needs the mcp extra)
+  serve [db_path] [--keep N]       run the in-band MCP stdio server (needs the mcp extra)
   demo                             run the scripted replay on synthetic data
 
 The conformance runner is ``python -m verification_ledger.conformance``.
@@ -17,7 +17,7 @@ _USAGE = (
     "verification-ledger — subcommands:\n"
     "  --version                      print the package version\n"
     "  promote <db_path> <record_id>  out-of-band operator promotion (SPEC.md § VL-2)\n"
-    "  serve [db_path]                in-band MCP stdio server (needs the mcp extra)\n"
+    "  serve [db_path] [--keep N]     in-band MCP stdio server; --keep sets the prune cap\n"
     "  demo                           scripted replay on synthetic data\n"
 )
 

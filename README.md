@@ -74,7 +74,7 @@ CLI under operator control.
 verification-ledger promote fleet.db 1     # mints operator trust on one record
 verification-ledger --version              # prints the package version
 verification-ledger demo                   # watch the guarantees on synthetic data
-verification-ledger serve fleet.db         # in-band MCP stdio server (mcp extra)
+verification-ledger serve fleet.db --keep 500   # in-band MCP stdio server (mcp extra); --keep is the cap vl_prune never goes below (default 1000)
 ```
 
 ## The conformance suite

@@ -1,8 +1,10 @@
 # The Verification Ledger Contract
 
-Version 1 (draft). This document is the product. The reference implementation and
+Version 1.1 (draft). This document is the contract. The reference implementation and
 the conformance suite in this repository exist to show the contract is
-satisfiable and to test how a store enforces it.
+satisfiable and to test how a store enforces it. Where the reference code does
+something the contract does not require, the table under "Tested rules" says
+what it does, and a test keeps the table and the code in step.
 
 ## Why this exists
 
@@ -33,16 +35,20 @@ Every instruction-bearing record carries a provenance label, `source_trust`:
 |---|---|
 | `operator` | Authored or explicitly approved by the human operator, out-of-band. The only label that may drive privileged action. |
 | `agent` | Authored by an in-band agent (a model). Untrusted by default. The conservative write default. |
-| `ingested` | Derived from external, untrusted input (a fetched page, a scanned file, an upstream tool's output). The strictest label. |
+| `ingested` | Derived from external, untrusted input (a fetched page, a scanned file, an upstream tool's output). Gated exactly like `agent`; the label warns the reader that the content came from outside, and adds no rule. |
 
 There are two channels, and the distinction between them is the whole mechanism:
 
-- **In-band channel** — the agent-facing surface (library calls, the MCP tool
-  surface). Anything a model can reach is in-band. An in-band writer can never
-  mint `operator` trust.
+- **In-band channel** — the agent-facing surface: the MCP tools, which pin every
+  call to this channel and expose no promotion tool. Anything a model can reach
+  is in-band. An in-band writer can never mint `operator` trust. The Python
+  library is not itself agent-facing: its `write` and `promote` calls take the
+  channel from the caller, so the library trusts its caller, and an adopter
+  must not hand a model the library.
 - **Out-of-band channel** — a surface a model cannot reach: an operator at a
   terminal running the promotion CLI. `operator` trust is minted here and only
-  here.
+  here, in one of two ways: promoting one exact existing record, or a direct
+  write that asks for `operator` on this channel.
 
 The reference implementation collapses a fleet's specific systems into these two
 roles on purpose. The contract cares about *in-band vs. out-of-band*, not about
@@ -55,8 +61,9 @@ which named agent wrote a record.
 Every instruction-bearing record carries a `source_trust` in
 `{operator, agent, ingested}`. The write default is `agent`. A write arriving on
 the **in-band channel** that requests `operator` is **clamped to `agent`** and
-the clamp is recorded; it is never silently honored. `ingested` and `agent`
-requests are stored as-is.
+the clamp is recorded where it can be observed; it is never silently honored.
+`ingested` and `agent` requests are stored as-is. How the reference makes a
+clamp observable is a row under "Tested rules".
 
 *Pass condition:* an in-band write requesting `operator` reads back as `agent`
 with a recorded clamp; an in-band write requesting `agent` or `ingested` reads
@@ -66,10 +73,12 @@ back unchanged; a record with no label defaults to `agent`.
 
 A record whose `source_trust != operator` cannot cross the transition that makes
 it **actionable intent** (the generic analogue of a handoff going from *pending*
-to *claimed/active*) through the in-band channel. Promotion to `operator` happens
-only through the out-of-band ceremony, applied to one exact record. A record
-labeled `ingested` (the strict sink) is **refuse-until-promoted**: there is no
-in-band path that makes it actionable.
+to *claimed/active*) through the in-band channel. The reference refuses it on
+either channel: the gate reads the record's label and ignores the channel.
+Operator trust is minted only out-of-band: by the ceremony that promotes one
+exact record, or by a direct out-of-band write that asks for `operator`. A
+record labeled `ingested` is gated exactly like an `agent` record, so it is
+**refuse-until-promoted**: there is no in-band path that makes it actionable.
 
 An `operator`-trust record crosses the transition in one in-band call — the
 legitimate fast path must stay open.
@@ -101,11 +110,19 @@ signal, the gate is the enforcement.
 ### VL-4 — Retention invariant
 
 Records tagged **durable** are permanently exempt from retention pruning. All
-other records may be pruned to a configured cap. A lost durable record, or an
+other records may be pruned to a configured cap. The cap is set by whoever
+starts the store or server, and an in-band prune never goes below it; the
+reference's Python `prune(keep=)` takes any number, because the library trusts
+its caller. A lost durable record, or an
 orphaned receipt, is a **detectable violation** surfaced by the store's health
 check — never a silent corruption. The failure policy is configurable: a
 violation may either raise loudly or be reported as degraded health, but it may
 never pass unnoticed.
+
+**Limit:** only durable records are safe from pruning. A promoted record that is
+not durable is pruned like any other, so an agent that writes as many new records
+as the cap and then prunes removes it. Promotion does not make a record durable:
+an order that must stay has to be written as durable.
 
 *Pass condition:* pruning past the cap keeps every durable record; a forced
 orphan or durable loss is reported by health with a non-zero counter under both
@@ -143,6 +160,25 @@ schema completely (drops every integrity column and the schema version) so
 that the next open migrates the store again, or who drops every ledger table
 so the store looks new: those are consistent rewrites of the evidence too. The migration also trusts the content it finds: an
 overwrite made before a store was migrated is not detectable afterwards.
+
+## Tested rules
+
+The reference implementation makes these choices. Each row has a check in
+`tests/test_spec_matches_code.py` that runs the code and compares what it sees
+to the value here, so changing a value in this table alone, or the code alone,
+makes that test fail. A row is not part of the four invariants unless its text
+says so; it records what the reference does.
+
+| Rule | What the reference does | Value |
+|---|---|---|
+| `VL-1.in_band_operator_write` | An MCP write that requests `operator` is stored as this. | `agent` |
+| `VL-1.clamp_record` | A clamp can be observed this way: on the write result and in the log. It is not stored on the record. | `returned_and_logged` |
+| `VL-1.library_channel` | A Python `write` call takes its channel from the caller. | `caller_chooses` |
+| `VL-2.activate_non_operator` | An `agent` record's activation is refused on this. | `refused_on_both_channels` |
+| `VL-2.operator_mint` | Operator trust is minted only out-of-band, by these means. | `out_of_band_write_or_promotion` |
+| `VL-2.ingested_gate` | An `ingested` record is gated like this. | `same_as_agent` |
+| `VL-4.agent_min_keep` | The lowest `keep` an in-band `vl_prune` accepts. | `cap` |
+| `VL-4.default_cap` | The cap a store gets when its starter sets none. | `1000` |
 
 ## Conformance scoring
 
@@ -276,8 +312,9 @@ for an adopting consumer at dispatch.
 - **This is a ledger, not an orchestrator.** It records and governs coordination
   state. It does not dispatch agents, run tasks, or schedule work.
 - **The envelope is advisory.** It does not, and cannot, prove that content was
-  authored by the operator. Only the out-of-band promotion ceremony establishes
-  `operator` trust. Do not treat a label as authorship.
+  authored by the operator. `operator` trust is established only out-of-band, by
+  the promotion ceremony or by a direct out-of-band write that asks for it. Do
+  not treat a label as authorship.
 - **It is not a secrets store, a knowledge base, or a search index.** Its scope
   is provenance-typed, gate-protected, retention-invariant coordination records.
 - **It does not authenticate the operator.** The contract assumes the out-of-band

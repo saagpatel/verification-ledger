@@ -51,7 +51,8 @@ Four invariants, stated precisely in [SPEC.md](../SPEC.md):
   one.
 
 The key design choice is the **two channels**. In-band is everything a model can
-reach: library calls, the MCP tools. Out-of-band is a surface a model cannot
+reach: the MCP tools. (The Python library takes its channel from the caller, so
+an adopter does not hand it to a model.) Out-of-band is a surface a model cannot
 reach: an operator running the promotion CLI. Operator trust is minted in exactly
 one place, and it is the one place a model has no access to. The gate isn't a
 prompt asking the model to behave — it's a boundary the model is on the wrong
