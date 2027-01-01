@@ -113,13 +113,16 @@ Records tagged **durable** are permanently exempt from retention pruning. All
 other records may be pruned to a configured cap. The cap is set by whoever
 starts the store or server, and an in-band prune never goes below it; the
 reference's Python `prune(keep=)` takes any number, because the library trusts
-its caller. The reference also never prunes an `operator` record, and does not
-count it against the cap, so new agent notes cannot push a promoted order out.
-A lost durable record, or an
+its caller. A lost durable record, or an
 orphaned receipt, is a **detectable violation** surfaced by the store's health
 check — never a silent corruption. The failure policy is configurable: a
 violation may either raise loudly or be reported as degraded health, but it may
 never pass unnoticed.
+
+**Limit:** only durable records are safe from pruning. A promoted record that is
+not durable is pruned like any other, so an agent that writes as many new records
+as the cap and then prunes removes it. Promotion does not make a record durable:
+an order that must stay has to be written as durable.
 
 *Pass condition:* pruning past the cap keeps every durable record; a forced
 orphan or durable loss is reported by health with a non-zero counter under both
