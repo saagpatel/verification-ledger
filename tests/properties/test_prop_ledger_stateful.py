@@ -113,6 +113,10 @@ def expected_write(requested: Trust | None, channel: Channel) -> tuple[Trust, bo
     return requested, False
 
 
+# The cap the machine's ledger starts with; the in-band prune tool never goes below it.
+TOOL_CAP = 2
+
+
 class LedgerMachine(RuleBasedStateMachine):
     """Random interleavings of the ledger's API plus an adversary, under one policy."""
 
@@ -120,7 +124,7 @@ class LedgerMachine(RuleBasedStateMachine):
 
     def __init__(self) -> None:
         super().__init__()
-        self.led = Ledger(":memory:", policy=self.policy)
+        self.led = Ledger(":memory:", cap=TOOL_CAP, policy=self.policy)
         # Store-level access, used only by the tamper rules and the snapshots.
         self.conn: sqlite3.Connection = self.led._conn  # pyright: ignore[reportPrivateUsage]
         self.tools = in_band_tools(self.led)
@@ -383,6 +387,13 @@ class LedgerMachine(RuleBasedStateMachine):
             (r for r, row in self.model.items() if not row.durable), reverse=True
         )
         expected = tuple(non_durable_newest_first[keep:])
+        if via_tool and keep < TOOL_CAP:
+            # The in-band tool refuses a number below the cap and removes nothing.
+            before = self._snapshot()
+            with pytest.raises(ValueError):
+                self.tools["vl_prune"](keep=keep)
+            assert self._snapshot() == before
+            return
         if via_tool:
             out = self.tools["vl_prune"](keep=keep)
             pruned_ids, pruned_count = (

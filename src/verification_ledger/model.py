@@ -13,7 +13,8 @@ class Trust(StrEnum):
     """Provenance label on an instruction-bearing record.
 
     Only ``operator`` may drive privileged action; ``agent`` is the conservative
-    default; ``ingested`` (external, untrusted input) is the strictest label.
+    default; ``ingested`` (external, untrusted input) is gated like ``agent`` and warns the
+    reader the content came from outside.
     """
 
     OPERATOR = "operator"

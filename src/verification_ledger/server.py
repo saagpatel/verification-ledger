@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from verification_ledger.ledger import EnvelopedRecord, Ledger
+from verification_ledger.ledger import DEFAULT_CAP, EnvelopedRecord, Ledger
 from verification_ledger.model import Channel, Trust
 
 if TYPE_CHECKING:
@@ -90,8 +90,17 @@ def in_band_tools(ledger: Ledger) -> dict[str, Callable[..., Any]]:
             "reason": r.reason,
         }
 
-    def vl_prune(keep: int) -> dict[str, Any]:
-        """Prune non-durable records to the newest ``keep``; durable records are exempt."""
+    def vl_prune(keep: int | None = None) -> dict[str, Any]:
+        """Prune non-durable records to the cap set when the server started.
+
+        ``keep`` is optional; a number below the cap is refused and nothing is
+        removed. Durable records are exempt.
+        """
+        if keep is not None and keep < ledger.cap:
+            raise ValueError(
+                f"keep {keep} is below this store's cap of {ledger.cap}, which "
+                "whoever started the server sets; nothing was removed"
+            )
         r = ledger.prune(keep=keep)
         return {"pruned_ids": list(r.pruned_ids), "pruned_count": r.pruned_count}
 
@@ -131,10 +140,21 @@ def build_server(ledger: Ledger, name: str = "verification-ledger") -> FastMCP:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the stdio MCP server over a ledger at ``argv[0]`` (default ``:memory:``)."""
-    import sys
+    """Run the stdio MCP server: ``[db_path] [--keep N]``.
 
-    args = sys.argv[1:] if argv is None else argv
-    db_path = args[0] if args else ":memory:"
-    build_server(Ledger(db_path)).run()
+    ``--keep N`` sets the cap that ``vl_prune`` never goes below (default 1000).
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="verification-ledger serve")
+    parser.add_argument("db_path", nargs="?", default=":memory:")
+    parser.add_argument(
+        "--keep",
+        type=int,
+        default=DEFAULT_CAP,
+        metavar="N",
+        help=f"non-durable records the in-band prune always leaves (default {DEFAULT_CAP})",
+    )
+    args = parser.parse_args(argv)
+    build_server(Ledger(args.db_path, cap=args.keep)).run()
     return 0

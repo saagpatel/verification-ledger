@@ -37,6 +37,9 @@ from verification_ledger.retention import RetentionCandidate, select_prunable
 
 logger = logging.getLogger("verification_ledger.ledger")
 
+# The cap a store gets when whoever starts it sets none. One constant, easy to change.
+DEFAULT_CAP = 1000
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS records (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,8 +169,12 @@ class Ledger:
         self,
         path: str | Path = ":memory:",
         *,
+        cap: int = DEFAULT_CAP,
         policy: FailurePolicy = FailurePolicy.RAISE,
     ) -> None:
+        if cap < 0:
+            raise ValueError("cap must be non-negative")
+        self.cap = cap
         self._policy = policy
         self._conn = sqlite3.connect(str(path))
         self._conn.row_factory = sqlite3.Row
@@ -548,8 +555,12 @@ class Ledger:
         )
         return PromotionResult(record_id, True, "promoted to operator", Trust.OPERATOR)
 
-    def prune(self, *, keep: int) -> PruneResult:
+    def prune(self, *, keep: int | None = None) -> PruneResult:
         """VL-4: prune non-durable records to the newest ``keep``; never a durable one.
+
+        ``keep`` defaults to the store's ``cap``. The Python call accepts any
+        non-negative number, because the library trusts its caller; the in-band
+        ``vl_prune`` tool refuses a number below the cap.
 
         Durable records are exempt and uncounted against the cap. The delete has a
         SQL-level ``durable = 0`` backstop in addition to the pure selection, so a
@@ -558,6 +569,8 @@ class Ledger:
         one transaction holding the write lock, so a concurrent writer or pruner
         cannot change the rows in between and trip the monitor falsely.
         """
+        if keep is None:
+            keep = self.cap
         if keep < 0:
             raise ValueError("keep must be non-negative")
         with self._txn("IMMEDIATE"):

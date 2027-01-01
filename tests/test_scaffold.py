@@ -10,7 +10,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_version() -> None:
-    assert verification_ledger.__version__ == "0.1.1"
+    assert verification_ledger.__version__ == "0.2.0"
 
 
 def test_spec_present_and_defines_all_invariants() -> None:

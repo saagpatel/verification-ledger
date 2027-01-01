@@ -12,8 +12,9 @@ VL-1, VL-2 and VL-4 exhaustively on a bounded model. VL-3 (the read envelope) is
 a pure function of a record's label and is covered by the property tests, not
 here.
 
-The model follows the **code**, not SPEC.md. Where the two differ, the code
-won; every difference is listed below.
+The model follows the **code**. SPEC.md (version 1.1) describes the same
+behaviour; the places where the model is simpler than the code are listed under
+"Simplifications" below.
 
 ## Run it
 
@@ -78,36 +79,36 @@ the two statements of `activate()` and `prune()` are all explored.
 | `VL4_LossDetected` | invariant | any durable record that is gone, demoted or overwritten makes `health()` report it, including when its receipt was removed too (short of a consistent whole-chain rewrite) |
 | `VL4_NoFalseAlarm` | invariant | with no tampering, every interleaving leaves `health()` ok, so writes keep the chain and metadata consistent |
 
-## Where the code and SPEC.md differ
+## Simplifications
 
-1. **The channel is a caller-supplied argument.** SPEC.md calls library calls
-   in-band, but `Ledger.write()` and `Ledger.promote()` accept
-   `channel=Channel.OUT_OF_BAND` from any caller. The model gives out-of-band
-   actions only to the operator actor, which matches the MCP surface (no
-   channel parameter, no promotion tool) and the library defaults, not every
-   possible library caller.
-2. **Activation is trust-only.** `activate()` ignores its `channel` argument
+Where the model is simpler than the code, and why it is still sound. None of
+these is a disagreement with SPEC.md: the rulebook (version 1.1) states what the
+code does, and a test (`tests/test_spec_matches_code.py`) keeps the two in step.
+
+1. **Activation is trust-only.** `activate()` ignores its `channel` argument
    except in a log line, so a non-operator record is refused on either channel.
-   SPEC.md only says it is refused in-band. The model's activation has no
-   channel.
-3. **Two statements, one transaction.** `activate()` is a SELECT plus a
+   The model's activation has no channel, which is the same behaviour.
+2. **Two statements, one transaction.** `activate()` is a SELECT plus a
    guarded UPDATE and `prune()` a SELECT plus a guarded DELETE. Since the round
    2 review both run inside one transaction holding the write lock, so no other
    process can interleave; the model still lets other actors move between the
    two steps, which over-approximates the code and keeps every safety result
    sound. `promote()` (SELECT plus UPDATE, also under the lock) is one step.
-4. **Two ways to mint operator out-of-band.** SPEC.md VL-2 says promotion to
-   operator happens only through the ceremony; the code also accepts a direct
-   out-of-band operator write (the reference adapter's `seed_operator`). Both
-   are modeled as out-of-band mints.
-5. **The clamp is recorded only in the return value and a log line**, never on
-   the stored record. The model records it in the ghost `last.clamped`.
-6. **The retention cap is per call.** SPEC.md speaks of a configured cap; the
-   code takes `keep` on every `prune()` call, and the in-band `vl_prune` tool
-   lets any agent pick it, including 0. Modeled as agents choosing keep.
-7. **`ingested` is not treated more strictly than `agent`.** SPEC.md calls it
-   the strictest label; in the code the two are handled identically (both
-   refused, both promotable out-of-band). The model reflects the code.
+3. **The channel is given to actors, not passed by callers.** `Ledger.write()`
+   and `Ledger.promote()` accept a channel from any library caller, and SPEC.md
+   says so. The model gives out-of-band actions only to the operator actor,
+   which matches the MCP surface (no channel parameter, no promotion tool).
+4. **Two ways to mint operator out-of-band.** Promotion of one exact record, and
+   a direct out-of-band operator write. Both are modeled as out-of-band mints.
+5. **The clamp is not stored.** It is returned to the writer and logged, never
+   kept on the record. The model records it in the ghost `last.clamped`.
+6. **The retention cap is chosen by agents in the model.** The MCP `vl_prune`
+   tool never goes below the cap set when the server starts (default 1000), and
+   the Python `prune(keep=)` takes any number. The model lets agents choose
+   `keep` in {0, 1}, which allows more than the code does, so every safety
+   result still holds. The model file is unchanged.
+7. **`ingested` and `agent` are one case.** The code handles them identically
+   (both refused, both promotable out-of-band), as SPEC.md now says.
 8. **Detection evidence lives in the same store.** Receipts carry digests and
    hash-chain links and the metadata keeps the chain's length and head, so an
    overwrite or a removed receipt (even the newest) is reported. A writer who
