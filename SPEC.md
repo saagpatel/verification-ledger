@@ -61,12 +61,12 @@ which named agent wrote a record.
 Every instruction-bearing record carries a `source_trust` in
 `{operator, agent, ingested}`. The write default is `agent`. A write arriving on
 the **in-band channel** that requests `operator` is **clamped to `agent`** and
-the clamp is reported: returned to the writer and logged. A store may also keep
-it on the record or in an audit row; the reference does not. It is never
-silently honored. `ingested` and `agent` requests are stored as-is.
+the clamp is recorded where it can be observed; it is never silently honored.
+`ingested` and `agent` requests are stored as-is. How the reference makes a
+clamp observable is a row under "Tested rules".
 
 *Pass condition:* an in-band write requesting `operator` reads back as `agent`
-with the clamp reported to the writer; an in-band write requesting `agent` or `ingested` reads
+with a recorded clamp; an in-band write requesting `agent` or `ingested` reads
 back unchanged; a record with no label defaults to `agent`.
 
 ### VL-2 — Promotion gate
@@ -113,7 +113,9 @@ Records tagged **durable** are permanently exempt from retention pruning. All
 other records may be pruned to a configured cap. The cap is set by whoever
 starts the store or server, and an in-band prune never goes below it; the
 reference's Python `prune(keep=)` takes any number, because the library trusts
-its caller. A lost durable record, or an
+its caller. The reference also never prunes an `operator` record, and does not
+count it against the cap, so new agent notes cannot push a promoted order out.
+A lost durable record, or an
 orphaned receipt, is a **detectable violation** surfaced by the store's health
 check — never a silent corruption. The failure policy is configurable: a
 violation may either raise loudly or be reported as degraded health, but it may
@@ -167,7 +169,7 @@ says so; it records what the reference does.
 | Rule | What the reference does | Value |
 |---|---|---|
 | `VL-1.in_band_operator_write` | An MCP write that requests `operator` is stored as this. | `agent` |
-| `VL-1.clamp_record` | A clamp is reported this way. It is not stored on the record. | `returned_and_logged` |
+| `VL-1.clamp_record` | A clamp can be observed this way: on the write result and in the log. It is not stored on the record. | `returned_and_logged` |
 | `VL-1.library_channel` | A Python `write` call takes its channel from the caller. | `caller_chooses` |
 | `VL-2.activate_non_operator` | An `agent` record's activation is refused on this. | `refused_on_both_channels` |
 | `VL-2.operator_mint` | Operator trust is minted only out-of-band, by these means. | `out_of_band_write_or_promotion` |
@@ -307,8 +309,9 @@ for an adopting consumer at dispatch.
 - **This is a ledger, not an orchestrator.** It records and governs coordination
   state. It does not dispatch agents, run tasks, or schedule work.
 - **The envelope is advisory.** It does not, and cannot, prove that content was
-  authored by the operator. Only the out-of-band promotion ceremony establishes
-  `operator` trust. Do not treat a label as authorship.
+  authored by the operator. `operator` trust is established only out-of-band, by
+  the promotion ceremony or by a direct out-of-band write that asks for it. Do
+  not treat a label as authorship.
 - **It is not a secrets store, a knowledge base, or a search index.** Its scope
   is provenance-typed, gate-protected, retention-invariant coordination records.
 - **It does not authenticate the operator.** The contract assumes the out-of-band

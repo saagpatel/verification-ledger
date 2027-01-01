@@ -26,7 +26,8 @@ contract: [SPEC.md](SPEC.md).
   sink is refuse-until-promoted.
 - **VL-3 Instruction-boundary envelope** — every read is wrapped so a consuming
   model is told, structurally, that this is stored data, not an instruction.
-- **VL-4 Retention invariant** — pruning skips durable records. The health check
+- **VL-4 Retention invariant** — pruning skips durable records (and, in this
+  implementation, operator records). The health check
   detects a missing or demoted durable record, a change to its payload or
   creation time, and a removed receipt. Receipts are hash-chained. A
   consistent rewrite of the whole chain inside the store needs an outside anchor

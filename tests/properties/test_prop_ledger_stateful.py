@@ -23,8 +23,8 @@ invariant below is checked after every step:
 - VL-3: every read path (``read``, ``read_all``, ``vl_read``, ``vl_read_all``)
   carries the exact envelope with the record's real trust; payloads come back
   verbatim and never alter the envelope.
-- VL-4: pruning removes exactly the non-durable records past the newest ``keep``
-  and never a durable one; health reports, under both failure policies and each
+- VL-4: pruning removes exactly the non-durable, non-operator records past the
+  newest ``keep`` and never a durable or operator one; health reports, under both failure policies and each
   with its own counter, every durable loss or demotion, every overwritten
   durable payload, every durable record without a receipt, and every removed
   receipt (as a chain break).
@@ -383,10 +383,15 @@ class LedgerMachine(RuleBasedStateMachine):
 
     @rule(keep=st.integers(min_value=0, max_value=6), via_tool=st.booleans())
     def prune(self, keep: int, via_tool: bool) -> None:
-        non_durable_newest_first = sorted(
-            (r for r, row in self.model.items() if not row.durable), reverse=True
+        prunable_newest_first = sorted(
+            (
+                r
+                for r, row in self.model.items()
+                if not row.durable and row.trust is not Trust.OPERATOR
+            ),
+            reverse=True,
         )
-        expected = tuple(non_durable_newest_first[keep:])
+        expected = tuple(prunable_newest_first[keep:])
         if via_tool and keep < TOOL_CAP:
             # The in-band tool refuses a number below the cap and removes nothing.
             before = self._snapshot()

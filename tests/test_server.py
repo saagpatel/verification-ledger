@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from verification_ledger.ledger import Ledger
+from verification_ledger.model import Channel, Trust
 from verification_ledger.server import IN_BAND_TOOL_NAMES, build_server, in_band_tools
 
 
@@ -102,3 +103,19 @@ def test_build_server_registers_the_in_band_tools() -> None:
     server = build_server(Ledger(), name="test-ledger")
     # A FastMCP server was constructed and the tools registered without error.
     assert server is not None
+
+
+def test_new_agent_notes_cannot_push_out_an_operator_note() -> None:
+    with Ledger(cap=3) as led:
+        tools = in_band_tools(led)
+        promoted = tools["vl_write"](payload="standing order")["record_id"]
+        led.promote(promoted, channel=Channel.OUT_OF_BAND)
+        written = led.write(
+            "direct order", source_trust=Trust.OPERATOR, channel=Channel.OUT_OF_BAND
+        ).record_id
+        newest = [tools["vl_write"](payload=f"n{i}")["record_id"] for i in range(6)]
+        tools["vl_prune"]()
+        assert [r.record.id for r in led.read_all()] == [promoted, written, *newest[3:]]
+        # Nor can a library call with no room at all.
+        led.prune(keep=0)
+        assert [r.record.id for r in led.read_all()] == [promoted, written]

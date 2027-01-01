@@ -556,15 +556,15 @@ class Ledger:
         return PromotionResult(record_id, True, "promoted to operator", Trust.OPERATOR)
 
     def prune(self, *, keep: int | None = None) -> PruneResult:
-        """VL-4: prune non-durable records to the newest ``keep``; never a durable one.
+        """VL-4: prune to the newest ``keep``; never a durable or operator record.
 
         ``keep`` defaults to the store's ``cap``. The Python call accepts any
         non-negative number, because the library trusts its caller; the in-band
         ``vl_prune`` tool refuses a number below the cap.
 
-        Durable records are exempt and uncounted against the cap. The delete has a
-        SQL-level ``durable = 0`` backstop in addition to the pure selection, so a
-        durable record cannot be removed even if the selection were wrong; a
+        Durable and operator records are exempt and uncounted against the cap. The
+        delete has a SQL-level backstop in addition to the pure selection, so
+        neither can be removed even if the selection were wrong; a
         mismatch trips the invariant monitor. The selection and the delete run in
         one transaction holding the write lock, so a concurrent writer or pruner
         cannot change the rows in between and trip the monitor falsely.
@@ -575,24 +575,30 @@ class Ledger:
             raise ValueError("keep must be non-negative")
         with self._txn("IMMEDIATE"):
             rows = self._conn.execute(
-                "SELECT id, durable FROM records ORDER BY id DESC"
+                "SELECT id, durable, source_trust FROM records ORDER BY id DESC"
             ).fetchall()
             candidates = [
-                RetentionCandidate(int(r["id"]), bool(r["durable"])) for r in rows
+                RetentionCandidate(
+                    int(r["id"]),
+                    bool(r["durable"]),
+                    r["source_trust"] == Trust.OPERATOR,
+                )
+                for r in rows
             ]
             to_delete = select_prunable(candidates, keep=keep)
             if not to_delete:
                 return PruneResult(pruned_ids=(), pruned_count=0)
             placeholders = ",".join("?" for _ in to_delete)
             cursor = self._conn.execute(
-                f"DELETE FROM records WHERE id IN ({placeholders}) AND durable = 0",
+                f"DELETE FROM records WHERE id IN ({placeholders}) "
+                "AND durable = 0 AND source_trust != 'operator'",
                 to_delete,
             )
             deleted = cursor.rowcount
         InvariantMonitor(self._policy).always(
             deleted == len(to_delete),
             f"VL-4: prune removed {deleted} of {len(to_delete)} targeted rows; "
-            "a durable row must never be targeted",
+            "a durable or operator row must never be targeted",
         )
         logger.info("pruned %d non-durable records", deleted)
         return PruneResult(pruned_ids=tuple(to_delete), pruned_count=deleted)

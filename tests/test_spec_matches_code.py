@@ -21,17 +21,31 @@ from verification_ledger.model import Channel, Trust
 from verification_ledger.server import in_band_tools
 
 SPEC = Path(__file__).resolve().parent.parent / "SPEC.md"
-_ROW = re.compile(r"^\|\s*`(VL-\d\.[a-z_]+)`\s*\|.*\|\s*`([^`]+)`\s*\|\s*$")
+_ROW = re.compile(r"^\|\s*`([^`|]+)`\s*\|[^|]*\|\s*`([^`|]+)`\s*\|$")
+_HEADER = "| Rule | What the reference does | Value |"
+_SEPARATOR = "|---|---|---|"
 
 
-def spec_rows() -> dict[str, str]:
-    """Rule ID to value, read from the table in SPEC.md."""
+def spec_rows(text: str | None = None) -> dict[str, str]:
+    """Rule ID to value, read from every row of the "Tested rules" table.
+
+    Any line in that section with a ``|`` is a table line. Apart from the header
+    it must be a well-formed row, so an unexpected or malformed row fails here
+    instead of being skipped.
+    """
+    if text is None:
+        text = SPEC.read_text(encoding="utf-8")
+    sections = re.split(r"^## ", text, flags=re.MULTILINE)
+    tables = [s for s in sections if s.startswith("Tested rules\n")]
+    assert len(tables) == 1, "SPEC.md needs exactly one Tested rules section"
     rows: dict[str, str] = {}
-    for line in SPEC.read_text(encoding="utf-8").splitlines():
+    for line in (raw.strip() for raw in tables[0].splitlines()):
+        if "|" not in line or line in (_HEADER, _SEPARATOR):
+            continue
         m = _ROW.match(line)
-        if m:
-            assert m.group(1) not in rows, f"duplicate rule ID {m.group(1)}"
-            rows[m.group(1)] = m.group(2)
+        assert m, f"malformed row in the tested rules table: {line}"
+        assert m.group(1) not in rows, f"duplicate rule ID {m.group(1)}"
+        rows[m.group(1)] = m.group(2)
     return rows
 
 
@@ -168,3 +182,29 @@ def test_table_and_checks_list_the_same_rules() -> None:
 @pytest.mark.parametrize("rule_id", sorted(OBSERVERS))
 def test_spec_value_matches_what_the_code_does(rule_id: str) -> None:
     assert spec_rows().get(rule_id) == OBSERVERS[rule_id](), rule_id
+
+
+def _with_extra_row(row: str) -> str:
+    text = SPEC.read_text(encoding="utf-8")
+    assert f"{_SEPARATOR}\n" in text
+    return text.replace(f"{_SEPARATOR}\n", f"{_SEPARATOR}\n{row}\n")
+
+
+@pytest.mark.parametrize("rule_id", ["VL-10.extra", "VL-1.Extra", "other"])
+def test_a_row_with_an_unexpected_id_is_listed(rule_id: str) -> None:
+    rows = spec_rows(_with_extra_row(f"| `{rule_id}` | Something. | `x` |"))
+    assert set(rows) - set(OBSERVERS) == {rule_id}
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        "| VL-9.bare | Something. | `x` |",
+        "| `VL-9.no_value` | Something. | x |",
+        "`VL-9.no_pipes` | Something. | `x`",
+        "| `VL-9.short` | `x` |",
+    ],
+)
+def test_a_malformed_row_is_rejected(row: str) -> None:
+    with pytest.raises(AssertionError, match="malformed row"):
+        spec_rows(_with_extra_row(row))

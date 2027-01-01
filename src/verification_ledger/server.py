@@ -91,10 +91,10 @@ def in_band_tools(ledger: Ledger) -> dict[str, Callable[..., Any]]:
         }
 
     def vl_prune(keep: int | None = None) -> dict[str, Any]:
-        """Prune non-durable records to the cap set when the server started.
+        """Prune to the cap set at server start; durable and operator records stay.
 
         ``keep`` is optional; a number below the cap is refused and nothing is
-        removed. Durable records are exempt.
+        removed.
         """
         if keep is not None and keep < ledger.cap:
             raise ValueError(
@@ -153,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=DEFAULT_CAP,
         metavar="N",
-        help=f"non-durable records the in-band prune always leaves (default {DEFAULT_CAP})",
+        help=f"ordinary records the in-band prune always leaves (default {DEFAULT_CAP})",
     )
     args = parser.parse_args(argv)
     build_server(Ledger(args.db_path, cap=args.keep)).run()

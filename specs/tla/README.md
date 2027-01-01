@@ -124,7 +124,10 @@ code does, and a test (`tests/test_spec_matches_code.py`) keeps the two in step.
     health as a predicate over one state, which is exactly that. Before the
     round 2 fix the reads were separate and a concurrent durable write could
     raise a false alarm (now a deterministic regression test).
-11. **Migration is not modeled.** Opening a pre-chain store migrates it once,
+11. **Operator records are pruned in the model.** The code never prunes an
+    operator record; the model's prune can. The model therefore claims nothing
+    about operator records surviving a prune; tests cover that.
+12. **Migration is not modeled.** Opening a pre-chain store migrates it once,
     on the schema transition only; that path, and the rule that reopening
     never repairs evidence, are covered by the property tests, not by TLC.
 
