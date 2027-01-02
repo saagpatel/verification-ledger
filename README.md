@@ -3,6 +3,8 @@
 A governed coordination ledger for local multi-agent fleets, and an executable
 conformance suite that tests whether a store enforces its guarantees.
 
+I fix things here when I feel like it, with no schedule and no promised dates.
+
 Agent fleets can share state through a plain file or an ungoverned store. That
 lets one agent's output silently become the next agent's "operator intent"
 (laundering), and lets ordinary housekeeping silently drop a durable record
